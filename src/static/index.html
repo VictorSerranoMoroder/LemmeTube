@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0f1115" />
+    <meta name="description" content="Self-hosted YouTube downloader" />
+    <title>YouTube Downloader</title>
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="LemmeTube" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="icon" href="static/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="static/icons/apple-touch-icon.png" />
+    <link rel="manifest" href="static/manifest.webmanifest" />
+    <link rel="stylesheet" href="static/css/style.css" />
+    <script type="module" src="static/js/app.js"></script>
+  </head>
+  <body class="is-loading">
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="app-header">
+      <div class="container header-inner">
+        <div class="brand">
+          <svg class="brand-logo" viewBox="0 0 32 32" aria-hidden="true">
+            <rect width="32" height="32" rx="8" />
+            <path d="M16 8v11m0 0-4.5-4.5M16 19l4.5-4.5M9.5 24h13" />
+          </svg>
+          <h1 class="brand-name">YouTube Downloader</h1>
+        </div>
+        <div class="header-status">
+          <span class="pill" id="active-downloads" aria-live="polite">0 active</span>
+          <span class="server-status" id="server-status" data-state="loading" title="Checking server…">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="server-status-text">Connecting</span>
+          </span>
+          <span class="user-menu" id="user-menu" hidden>
+            <span class="user-name" id="user-name"></span>
+            <button type="button" class="btn btn-ghost btn-logout" id="logout-button" title="Sign out">Sign out</button>
+          </span>
+        </div>
+      </div>
+    </header>
+
+    <div class="offline-banner" id="offline-banner" role="alert" hidden>
+      <div class="container">
+        The server cannot be reached. Showing the last known state; it will refresh automatically once the
+        connection is back.
+      </div>
+    </div>
+
+    <main id="main" class="container">
+      <section class="panel submit-panel" aria-labelledby="submit-heading">
+        <h2 id="submit-heading" class="visually-hidden">Add a download</h2>
+        <form id="download-form" class="url-form" novalidate>
+          <label class="visually-hidden" for="url-input">YouTube video URL</label>
+          <div class="url-field">
+            <svg class="url-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" />
+            </svg>
+            <input
+              id="url-input"
+              name="url"
+              type="url"
+              inputmode="url"
+              autocomplete="off"
+              spellcheck="false"
+              maxlength="2048"
+              enterkeyhint="go"
+              autocapitalize="off"
+              autocorrect="off"
+              placeholder="Paste a YouTube link…"
+              aria-describedby="url-feedback"
+              required
+            />
+            <button
+              id="paste-button"
+              class="paste-button"
+              type="button"
+              aria-label="Paste link from clipboard"
+              title="Paste"
+              hidden
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 4h6v3H9zM8 5.5H6.5A1.5 1.5 0 0 0 5 7v12.5A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V7a1.5 1.5 0 0 0-1.5-1.5H16" />
+              </svg>
+            </button>
+          </div>
+          <button id="submit-button" class="btn btn-primary btn-submit" type="submit">
+            <span class="spinner" aria-hidden="true"></span>
+            <span class="btn-submit-label">Download</span>
+          </button>
+        </form>
+        <p id="url-feedback" class="url-feedback" aria-live="polite"></p>
+      </section>
+
+      <div id="loading" class="loading" role="status">
+        <span class="spinner" aria-hidden="true"></span>
+        <span>Loading downloads…</span>
+      </div>
+
+      <section class="panel list-panel" aria-labelledby="active-heading">
+        <header class="panel-header">
+          <h2 id="active-heading">Active downloads</h2>
+          <span class="count" id="active-count">0</span>
+        </header>
+        <ul id="active-list" class="job-list" aria-live="polite"></ul>
+        <p class="empty-state">No active downloads. Paste a link above to start one.</p>
+      </section>
+
+      <section class="panel list-panel" aria-labelledby="completed-heading">
+        <header class="panel-header">
+          <h2 id="completed-heading">Completed</h2>
+          <span class="count" id="completed-count">0</span>
+        </header>
+        <ul id="completed-list" class="job-list"></ul>
+        <p class="empty-state">Finished videos will appear here.</p>
+      </section>
+
+      <section class="panel list-panel" aria-labelledby="failed-heading">
+        <header class="panel-header">
+          <h2 id="failed-heading">Failed &amp; cancelled</h2>
+          <span class="count" id="failed-count">0</span>
+        </header>
+        <ul id="failed-list" class="job-list"></ul>
+        <p class="empty-state">Nothing here. Downloads that fail or are cancelled will be listed here.</p>
+      </section>
+    </main>
+
+    <footer class="app-footer container">
+      <a href="docs">API documentation</a>
+    </footer>
+
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+
+    <dialog id="confirm-dialog" class="dialog" aria-labelledby="confirm-title">
+      <form method="dialog">
+        <h2 id="confirm-title" class="dialog-title">Are you sure?</h2>
+        <p data-confirm-message class="dialog-message"></p>
+        <div class="dialog-actions">
+          <button class="btn btn-ghost" value="cancel" data-confirm-cancel>Cancel</button>
+          <button class="btn btn-primary" value="ok" data-confirm-ok>Confirm</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="player-dialog" class="dialog player-dialog" aria-labelledby="player-title">
+      <div class="player-header">
+        <h2 id="player-title" class="dialog-title" data-player-title>Video</h2>
+        <button type="button" class="btn btn-ghost btn-icon" data-player-close aria-label="Close player" title="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+        </button>
+      </div>
+      <div class="player-stage">
+        <video class="player-video" controls playsinline preload="auto"></video>
+        <div class="player-audio-view">
+          <img class="player-artwork" data-player-artwork alt="" referrerpolicy="no-referrer" />
+          <audio class="player-audio" controls preload="auto"></audio>
+        </div>
+      </div>
+      <div class="player-toolbar">
+        <button type="button" class="btn btn-ghost" data-player-audio aria-pressed="false"
+                title="Play only the sound; keeps playing with the screen off">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H5a1 1 0 0 1-1-1zm16 0h-3v6h2a1 1 0 0 0 1-1z" /></svg>
+          <span>Audio only</span>
+        </button>
+        <button type="button" class="btn btn-ghost" data-player-pip title="Picture-in-picture" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h15A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5zM13 12h5v4h-5z" /></svg>
+          <span>Pop out</span>
+        </button>
+      </div>
+      <p class="player-note" data-player-note aria-live="polite"></p>
+    </dialog>
+
+    <noscript><p class="container">This application requires JavaScript.</p></noscript>
+  </body>
+</html>

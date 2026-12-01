@@ -1,0 +1,84 @@
+# ------------------------------------------------------------------------------
+# LemmeTube: docker compose up --build -d
+#
+#   Web UI:  http://<host>:8000/          API docs: http://<host>:8000/docs
+#   Health:  http://<host>:8000/api/health
+#
+# Downloads and the SQLite database (download jobs, user accounts with scrypt
+# password hashes, login sessions) live in named volumes, so they survive
+# container rebuilds and restarts. To keep them in host directories instead,
+# set bind-mount paths in .env (see README.md "Volume configuration"):
+#
+#   DATABASE_VOLUME=./data/database
+#   DOWNLOADS_VOLUME=./data/downloads
+#
+# First start: open the web UI and create your account, or set in .env:
+#
+#   ADMIN_USERNAME=admin
+#   ADMIN_PASSWORD='my long passphrase'    # single quotes keep $ characters
+#
+# ADMIN_PASSWORD is applied at every start (resets that account's password if it
+# differs). Verify the values with: docker compose config | grep ADMIN_
+# ------------------------------------------------------------------------------
+services:
+  lemmetube:
+    build:
+      context: .
+      args:
+        APP_UID: ${APP_UID:-1000}
+        APP_GID: ${APP_GID:-1000}
+    image: lemmetube:latest
+    container_name: lemmetube
+    init: true                      # reaps FFmpeg child processes, forwards signals
+    restart: unless-stopped
+    ports:
+      # Set BIND_ADDRESS=127.0.0.1 to only allow access from this machine.
+      - "${BIND_ADDRESS:-0.0.0.0}:${HOST_PORT:-8000}:${PORT:-8000}"
+    environment:
+      DOWNLOAD_DIR: /data/downloads
+      DATABASE_URL: sqlite:////data/database/downloads.db
+      MAX_CONCURRENT_DOWNLOADS: ${MAX_CONCURRENT_DOWNLOADS:-2}
+      MAX_QUEUED_DOWNLOADS: ${MAX_QUEUED_DOWNLOADS:-20}
+      MAX_DOWNLOAD_SIZE: ${MAX_DOWNLOAD_SIZE:-0}
+      LIVE_STREAMING: ${LIVE_STREAMING:-true}
+      ALLOW_PUBLIC_CLIENTS: ${ALLOW_PUBLIC_CLIENTS:-false}
+      TRUSTED_HOSTS: ${TRUSTED_HOSTS:-}
+      HOST: 0.0.0.0
+      PORT: ${PORT:-8000}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+      # Authentication (user/password, sessions stored in the database volume).
+      AUTH_ENABLED: ${AUTH_ENABLED:-false}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-123456789}
+      ADMIN_PASSWORD_FILE: ${ADMIN_PASSWORD_FILE:-}   # e.g. /run/secrets/... (Docker secrets)
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-720}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}   # true when served over HTTPS
+    volumes:
+      # A volume name (default) or a host path such as ./data/database (bind mount).
+      - ${DOWNLOADS_VOLUME:-downloads}:/data/downloads
+      - ${DATABASE_VOLUME:-database}:/data/database
+    healthcheck:
+      test: ["CMD", "python", "/app/src/healthcheck.py"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    stop_grace_period: 20s
+    # Least privilege: no extra capabilities, immutable root filesystem.
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  downloads:
+  database:

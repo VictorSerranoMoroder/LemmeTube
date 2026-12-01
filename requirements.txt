@@ -1,0 +1,7 @@
+# Runtime dependencies (pinned; tested together). Update yt-dlp regularly:
+# YouTube changes often break older releases. See README "Updating".
+fastapi==0.163.1
+starlette==1.10.0
+uvicorn[standard]==0.54.0
+pydantic==2.14.3
+yt-dlp[default]==2026.11.23

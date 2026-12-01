@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0f1115" />
+    <meta name="robots" content="noindex" />
+    <title>Sign in · LemmeTube</title>
+    <link rel="icon" href="static/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="static/icons/apple-touch-icon.png" />
+    <link rel="manifest" href="static/manifest.webmanifest" />
+    <link rel="stylesheet" href="static/css/style.css" />
+    <script type="module" src="static/js/login.js"></script>
+  </head>
+  <body class="auth-page">
+    <main id="main" class="container auth-container">
+      <section class="panel auth-panel" aria-labelledby="auth-heading">
+        <div class="brand auth-brand">
+          <svg class="brand-logo" viewBox="0 0 32 32" aria-hidden="true">
+            <rect width="32" height="32" rx="8" />
+            <path d="M16 8v11m0 0-4.5-4.5M16 19l4.5-4.5M9.5 24h13" />
+          </svg>
+          <h1 class="brand-name">LemmeTube</h1>
+        </div>
+        <h2 id="auth-heading" class="auth-heading">Sign in</h2>
+        <p id="auth-intro" class="auth-intro" hidden>
+          No account exists yet. Create the first one: it can then sign in from any device.
+        </p>
+        <form id="login-form" class="auth-form" method="post" action="login" novalidate>
+          <label for="username">Username</label>
+          <input id="username" name="username" type="text" autocomplete="username" autocapitalize="off"
+                 autocorrect="off" spellcheck="false" maxlength="64" required />
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password"
+                 maxlength="1024" required />
+          <div id="confirm-field" class="auth-confirm" hidden>
+            <label for="password-confirm">Confirm password</label>
+            <input id="password-confirm" name="password-confirm" type="password" autocomplete="new-password"
+                   maxlength="1024" />
+          </div>
+          <p id="login-feedback" class="url-feedback is-error" role="alert" aria-live="assertive"></p>
+          <button id="login-button" class="btn btn-primary auth-submit" type="submit">
+            <span class="spinner" aria-hidden="true"></span>
+            <span id="login-button-label">Sign in</span>
+          </button>
+        </form>
+      </section>
+    </main>
+    <noscript><p class="container">This application requires JavaScript.</p></noscript>
+  </body>
+</html>
