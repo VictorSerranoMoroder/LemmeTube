@@ -159,7 +159,8 @@ def test_auth_disabled_keeps_api_open(make_app_client, settings):
     c = make_app_client(settings)  # auth_enabled=False
     assert c.get("/api/downloads").status_code == 200
     assert c.get("/api/auth/status").json() == {
-        "auth_enabled": False, "authenticated": True, "username": None, "setup_required": False,
+        "auth_enabled": False, "authenticated": True, "username": None, "is_admin": True,
+        "setup_required": False,
     }
     assert c.post("/api/auth/login", json={"username": "a", "password": "b"}).status_code == 400
 
@@ -169,7 +170,8 @@ def test_auth_disabled_keeps_api_open(make_app_client, settings):
 # --------------------------------------------------------------------------- #
 def test_first_run_setup_flow(client, auth_settings):
     assert client.get("/api/auth/status").json() == {
-        "auth_enabled": True, "authenticated": False, "username": None, "setup_required": True,
+        "auth_enabled": True, "authenticated": False, "username": None, "is_admin": False,
+        "setup_required": True,
     }
     r = setup_account(client)
     assert r.json() == {"username": "alice"}

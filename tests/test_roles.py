@@ -158,3 +158,158 @@ def test_all_users_disabled_reenables_the_promoted_one(tmp_path):
         users = {u.username: u for u in repo.list_users()}
     assert users["carol"].is_admin and users["carol"].is_active
     assert not users["alice"].is_active
+
+
+# --------------------------------------------------------------------------- #
+# T3: bootstrap / setup create admins; disabled users are rejected
+# --------------------------------------------------------------------------- #
+import base64  # noqa: E402
+from dataclasses import replace  # noqa: E402
+
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from core import passwords  # noqa: E402
+from services.auth import AuthError, AuthService  # noqa: E402
+
+from .conftest import FakeDownloader  # noqa: E402
+
+PASSWORD = "correct horse battery"
+
+
+@pytest.fixture
+def fast_hashing(monkeypatch):
+    monkeypatch.setattr(passwords, "SCRYPT_N", 2**10)
+
+
+@pytest.fixture
+def app_client(auth_settings, fast_hashing):
+    clients = []
+
+    def _make(settings=None):
+        from main import create_app
+
+        c = TestClient(create_app(settings or auth_settings, FakeDownloader()))
+        c.__enter__()
+        clients.append(c)
+        return c
+
+    yield _make
+    for c in clients:
+        c.__exit__(None, None, None)
+
+
+def _basic(username, password):
+    return {"Authorization": "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()}
+
+
+def test_bootstrap_creates_admin(auth_settings, fast_hashing):
+    svc = AuthService(replace(auth_settings, admin_username="admin", admin_password=PASSWORD))
+    svc.open()
+    try:
+        user = svc.repository.get_user("admin")
+        assert user.is_admin is True and user.is_active is True
+    finally:
+        svc.close()
+
+
+def test_bootstrap_promotes_and_reenables_existing_account(auth_settings, fast_hashing):
+    svc = AuthService(auth_settings)
+    svc.open()
+    svc.create_first_user("root", PASSWORD)
+    svc.create_user("admin", PASSWORD)
+    plain = svc.repository.get_user("admin")
+    assert plain.is_admin is False
+    svc.repository.set_active(plain.id, False)
+    svc.close()
+    svc = AuthService(replace(auth_settings, admin_username="admin", admin_password=PASSWORD))
+    svc.open()
+    try:
+        user = svc.repository.get_user("admin")
+        assert user.is_admin is True and user.is_active is True
+    finally:
+        svc.close()
+
+
+def test_bootstrap_promotes_existing_account_without_password(auth_settings, fast_hashing):
+    svc = AuthService(auth_settings)
+    svc.open()
+    svc.create_first_user("root", PASSWORD)
+    svc.create_user("admin", PASSWORD)
+    svc.close()
+    svc = AuthService(replace(auth_settings, admin_username="admin", admin_password=None))
+    svc.open()
+    try:
+        assert svc.repository.get_user("admin").is_admin is True
+    finally:
+        svc.close()
+
+
+def test_setup_creates_admin_and_status_exposes_it(app_client):
+    c = app_client()
+    assert c.post("/api/auth/setup", json={"username": "alice", "password": PASSWORD}).status_code == 201
+    status = c.get("/api/auth/status").json()
+    assert status["username"] == "alice" and status["is_admin"] is True
+    auth = c.app.state.auth
+    auth.create_user("bob", PASSWORD)
+    c.post("/api/auth/logout")
+    assert c.post("/api/auth/login", json={"username": "bob", "password": PASSWORD}).status_code == 200
+    assert c.get("/api/auth/status").json()["is_admin"] is False
+    # Setup stays closed once users exist.
+    assert c.post("/api/auth/setup", json={"username": "eve", "password": PASSWORD}).status_code == 409
+
+
+def test_regular_users_are_not_admins(auth_settings, fast_hashing):
+    svc = AuthService(auth_settings)
+    svc.open()
+    try:
+        svc.create_first_user("alice", PASSWORD)
+        assert svc.create_user("bob", PASSWORD).is_admin is False
+    finally:
+        svc.close()
+
+
+def test_disabled_user_cannot_log_in_with_cookie_or_basic(app_client):
+    c = app_client()
+    c.post("/api/auth/setup", json={"username": "alice", "password": PASSWORD})
+    auth = c.app.state.auth
+    bob = auth.create_user("bob", PASSWORD)
+
+    other = app_client()
+    assert other.post("/api/auth/login", json={"username": "bob", "password": PASSWORD}).status_code == 200
+    assert other.get("/api/downloads").status_code == 200
+    assert other.get("/api/downloads", headers=_basic("bob", PASSWORD)).status_code == 200
+
+    auth.repository.set_active(bob.id, False)
+
+    # Existing session is gone immediately.
+    assert other.get("/api/downloads").status_code == 401
+    assert other.get("/api/auth/status").json()["authenticated"] is False
+    # New login: same vague error as a wrong password.
+    disabled = other.post("/api/auth/login", json={"username": "bob", "password": PASSWORD})
+    wrong = other.post("/api/auth/login", json={"username": "alice", "password": "wrong password!"})
+    assert disabled.status_code == wrong.status_code == 401
+    assert disabled.json() == wrong.json()
+    # HTTP Basic is rejected too.
+    fresh = app_client()
+    assert fresh.get("/api/downloads", headers=_basic("bob", PASSWORD)).status_code == 401
+
+    # Re-enabling restores access.
+    auth.repository.set_active(bob.id, True)
+    assert fresh.get("/api/downloads", headers=_basic("bob", PASSWORD)).status_code == 200
+
+
+def test_disabled_session_rejected_even_if_session_row_survives(auth_settings, fast_hashing):
+    svc = AuthService(auth_settings)
+    svc.open()
+    try:
+        svc.create_first_user("alice", PASSWORD)
+        bob = svc.create_user("bob", PASSWORD)
+        _, token = svc.login("bob", PASSWORD)
+        # Flip the flag directly (bypassing set_active's session purge).
+        svc.repository._write("UPDATE users SET is_active = 0 WHERE id = ?", (bob.id,))
+        assert svc.session_user(token) is None
+        with pytest.raises(AuthError):
+            svc.authenticate("bob", PASSWORD)
+    finally:
+        svc.close()

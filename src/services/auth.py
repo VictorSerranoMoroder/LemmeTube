@@ -154,6 +154,10 @@ class AuthService:
         UI first, or the value in ``.env`` was changed), the stored hash is
         replaced and the account's sessions are signed out. Remove ADMIN_PASSWORD
         to manage the password from the UI / CLI instead.
+
+        The ADMIN_USERNAME account is always an active admin: an existing account
+        with that name is promoted (and re-enabled) at every start-up, with or
+        without ADMIN_PASSWORD. This doubles as a recovery path.
         """
         username, password = self.settings.admin_username, self.settings.admin_password
         if not username:
@@ -167,19 +171,29 @@ class AuthService:
                          extra={"event": "auth_bootstrap_failed"})
             raise
         user = self.repository.get_user(username)
-        if not password:
-            if user is None:
+        if user is None:
+            if not password:
                 logger.warning("ADMIN_USERNAME is set but ADMIN_PASSWORD is not: no account created",
                                extra={"event": "auth_bootstrap_skipped"})
+                return
+            self.repository.create_user(username, hash_password(password), is_admin=True)
+            logger.info("Created admin %r from ADMIN_USERNAME / ADMIN_PASSWORD", username,
+                        extra={"event": "user_created", "username": username, "actor": "bootstrap"})
             return
-        if user is None:
-            self.repository.create_user(username, hash_password(password))
-            logger.info("Created user %r from ADMIN_USERNAME / ADMIN_PASSWORD", username,
-                        extra={"event": "user_created"})
-        elif not verify_password(password, user.password_hash):
+        if password and not verify_password(password, user.password_hash):
             self.repository.set_password(user.id, hash_password(password))
             logger.warning("Password of %r reset from ADMIN_PASSWORD (its sessions were signed out)",
                            username, extra={"event": "password_changed"})
+        # The environment is authoritative for this account: it is always an
+        # active admin (this is also the recovery path for a locked-out admin).
+        if not user.is_admin:
+            self.repository.set_admin(user.id, True)
+            logger.warning("Promoted %r to admin (ADMIN_USERNAME)", username,
+                           extra={"event": "user_promoted", "username": username, "actor": "bootstrap"})
+        if not user.is_active:
+            self.repository.set_active(user.id, True)
+            logger.warning("Re-enabled %r (ADMIN_USERNAME)", username,
+                           extra={"event": "user_enabled", "username": username, "actor": "bootstrap"})
 
     # ------------------------------------------------------------------ #
     # Accounts
@@ -198,10 +212,12 @@ class AuthService:
         username = validate_username(username)
         validate_password(password)
         try:
-            user = self.repository.create_user(username, hash_password(password), only_if_empty=True)
+            user = self.repository.create_user(username, hash_password(password), only_if_empty=True,
+                                               is_admin=True)
         except UserExistsError:
             raise SetupClosedError("An account already exists. Sign in instead.") from None
-        logger.info("Created first user %r via setup", username, extra={"event": "user_created"})
+        logger.info("Created first user %r (admin) via setup", username,
+                    extra={"event": "user_created", "username": username, "actor": "setup"})
         return user
 
     def change_password(self, user: User, current: str, new: str, *, keep_session: str | None = None) -> None:
@@ -227,7 +243,9 @@ class AuthService:
             dummy_verify(password or "")
             ok = False
         else:
-            ok = verify_password(password or "", user.password_hash)
+            # Disabled accounts get the same vague error as a wrong password
+            # (the hash is still verified so timing does not reveal the state).
+            ok = verify_password(password or "", user.password_hash) and user.is_active
         if not ok:
             self.throttle.failure(*keys)
             logger.warning("Failed login attempt", extra={"event": "login_failed"})

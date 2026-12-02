@@ -2,7 +2,7 @@
 
 - [x] T1  Inspect the code listed in section 1 and write the plan in Notes
 - [x] T2  Users schema: is_admin + is_active columns, idempotent migration, admin promotion + tests
-- [ ] T3  Bootstrap/setup create admins; disabled users rejected (cookie + Basic) + tests
+- [x] T3  Bootstrap/setup create admins; disabled users rejected (cookie + Basic) + tests
 - [ ] T4  Admin invariants in the service layer (last admin, self-protection) + tests
 - [ ] T5  /api/users router (list, create, patch, reset password, delete) with 403/401 + tests
 - [ ] T6  manage_users.py: --admin, promote/demote, enable/disable, list column + tests
@@ -113,3 +113,25 @@
 - NOT yet done (belongs to T3/T4): repo methods set_admin/set_active/
   count_active_admins/delete_user_by_id, bootstrap/setup as admin,
   disabled-user rejection, `is_admin` in /api/auth/status.
+
+### Iteration 3 (T3) — done
+- `UserRepository.create_user(..., is_admin=False)`; new raw repo methods
+  `set_admin(user_id, bool)` and `set_active(user_id, bool)` (disabling deletes
+  all the user's sessions). No invariant checks in the repo: T4 puts them in
+  `AuthService` (atomic SQL guard still to do there).
+- `get_session_user` filters `users.is_active = 1` (belt and braces: a
+  disabled user's session is rejected even if a session row survives).
+- `AuthService.authenticate`: verifies the hash, then `ok = ... and
+  user.is_active` → same `AuthError("Invalid username or password")` as a
+  wrong password (covers login + HTTP Basic in the middleware).
+- `_bootstrap_admin`: creates the account with `is_admin=True`; an existing
+  ADMIN_USERNAME account is promoted + re-enabled at every start-up (with or
+  without ADMIN_PASSWORD) — logged `user_promoted` / `user_enabled`
+  (actor=bootstrap). Document in README (T15): the env account cannot stay
+  disabled/demoted across restarts; it is a recovery path.
+- `create_first_user` (setup) creates an admin.
+- `/api/auth/status` now has `is_admin` (auth disabled → `is_admin: true`,
+  implicit local admin). Updated the two exact-dict assertions in
+  `tests/test_auth.py` (`test_auth_disabled_keeps_api_open`,
+  `test_first_run_setup_flow`) to include `is_admin` — new required field.
+- Tests added to `tests/test_roles.py` (7). Suite: 335 passed.

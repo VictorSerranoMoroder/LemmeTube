@@ -234,17 +234,18 @@ class UserRepository:
         rows = self._query("SELECT * FROM users WHERE id = ?", (user_id,))
         return self._user(rows[0]) if rows else None
 
-    def create_user(self, username: str, password_hash: str, *, only_if_empty: bool = False) -> User:
+    def create_user(self, username: str, password_hash: str, *, only_if_empty: bool = False,
+                    is_admin: bool = False) -> User:
         """Insert a user. With ``only_if_empty`` the insert is atomic with the
         check that no user exists yet (first-run setup race)."""
         now = _now().isoformat()
-        sql = "INSERT INTO users (username, password_hash, created_at, updated_at) "
+        sql = "INSERT INTO users (username, password_hash, created_at, updated_at, is_admin) "
         if only_if_empty:
-            sql += "SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM users)"
+            sql += "SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM users)"
         else:
-            sql += "VALUES (?, ?, ?, ?)"
+            sql += "VALUES (?, ?, ?, ?, ?)"
         try:
-            inserted = self._write(sql, (username, password_hash, now, now))
+            inserted = self._write(sql, (username, password_hash, now, now, int(is_admin)))
         except sqlite3.IntegrityError:
             raise UserExistsError(f"User {username!r} already exists") from None
         if inserted == 0:
@@ -268,6 +269,19 @@ class UserRepository:
     def touch_login(self, user_id: int) -> None:
         self._write("UPDATE users SET last_login_at = ? WHERE id = ?", (_now().isoformat(), user_id))
 
+    def set_admin(self, user_id: int, is_admin: bool) -> bool:
+        """Set the admin flag (no invariant checks: see ``AuthService``)."""
+        return self._write("UPDATE users SET is_admin = ?, updated_at = ? WHERE id = ?",
+                           (int(is_admin), _now().isoformat(), user_id)) > 0
+
+    def set_active(self, user_id: int, is_active: bool) -> bool:
+        """Enable or disable an account. Disabling signs out all its sessions."""
+        changed = self._write("UPDATE users SET is_active = ?, updated_at = ? WHERE id = ?",
+                              (int(is_active), _now().isoformat(), user_id)) > 0
+        if changed and not is_active:
+            self.delete_user_sessions(user_id)
+        return changed
+
     def delete_user(self, username: str) -> bool:
         return self._write("DELETE FROM users WHERE username = ?", (username,)) > 0
 
@@ -283,7 +297,7 @@ class UserRepository:
     def get_session_user(self, token: str) -> User | None:
         rows = self._query(
             "SELECT users.* FROM sessions JOIN users ON users.id = sessions.user_id "
-            "WHERE sessions.token_hash = ? AND sessions.expires_at > ?",
+            "WHERE sessions.token_hash = ? AND sessions.expires_at > ? AND users.is_active = 1",
             (hash_token(token), _now().isoformat()),
         )
         return self._user(rows[0]) if rows else None

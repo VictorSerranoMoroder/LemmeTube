@@ -79,6 +79,7 @@ class AuthStatus(BaseModel):
     auth_enabled: bool
     authenticated: bool
     username: str | None = None
+    is_admin: bool = False
     setup_required: bool = False
 
 
@@ -160,7 +161,8 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 def auth_status(request: Request):
     auth = get_auth(request)
     if auth is None:
-        return AuthStatus(auth_enabled=False, authenticated=True)
+        # Single-user mode: every request acts as one implicit local admin.
+        return AuthStatus(auth_enabled=False, authenticated=True, is_admin=True)
     if not auth.available:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="The user database is unavailable")
     user = auth.session_user(request.cookies.get(SESSION_COOKIE))
@@ -168,6 +170,7 @@ def auth_status(request: Request):
         auth_enabled=True,
         authenticated=user is not None,
         username=user.username if user else None,
+        is_admin=bool(user and user.is_admin),
         setup_required=user is None and auth.setup_required(),
     )
 
