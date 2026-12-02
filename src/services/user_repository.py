@@ -7,7 +7,14 @@ digests: a leaked database copy cannot be used to log in.
 
 The tables are independent of the job schema (``PRAGMA user_version`` belongs
 to ``JobRepository``); they are created with ``IF NOT EXISTS`` so existing
-databases are upgraded in place.
+databases are upgraded in place. Columns added after the first release
+(``is_admin``, ``is_active``) are added with ``ALTER TABLE`` guarded by
+``PRAGMA table_info``, so the migration is idempotent.
+
+Roles: there must always be at least one active admin. When an existing
+database has users but no active admin (an upgrade from before roles existed),
+``open()`` promotes the ``ADMIN_USERNAME`` account if it exists, otherwise the
+oldest active user (lowest ``id``), otherwise the oldest user (re-enabled).
 """
 
 from __future__ import annotations
@@ -31,7 +38,9 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL,
-    last_login_at TEXT
+    last_login_at TEXT,
+    is_admin      INTEGER NOT NULL DEFAULT 0,
+    is_active     INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
@@ -42,6 +51,12 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);
 CREATE INDEX IF NOT EXISTS sessions_expires ON sessions (expires_at);
 """
+
+# Columns added to ``users`` after the first schema: name -> column definition.
+_USER_COLUMNS_ADDED = {
+    "is_admin": "INTEGER NOT NULL DEFAULT 0",
+    "is_active": "INTEGER NOT NULL DEFAULT 1",
+}
 
 
 def _now() -> datetime:
@@ -59,6 +74,8 @@ class User:
     password_hash: str
     created_at: datetime
     last_login_at: datetime | None = None
+    is_admin: bool = False
+    is_active: bool = True
 
 
 class UserExistsError(ValueError):
@@ -66,8 +83,10 @@ class UserExistsError(ValueError):
 
 
 class UserRepository:
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path, *, admin_username: str | None = None):
         self.db_path = Path(db_path)
+        # Preferred account to promote when an upgraded database has no admin.
+        self.admin_username = admin_username
         self._lock = threading.Lock()
         self._conn: sqlite3.Connection | None = None
 
@@ -88,6 +107,8 @@ class UserRepository:
             try:
                 for statement in filter(None, (s.strip() for s in _SCHEMA.split(";"))):
                     conn.execute(statement)
+                self._migrate(conn)
+                self._ensure_admin(conn)
                 conn.execute("COMMIT")
             except BaseException:
                 conn.execute("ROLLBACK")
@@ -102,6 +123,34 @@ class UserRepository:
             self.db_path.chmod(0o600)  # hashes are still sensitive
         except OSError:  # pragma: no cover - e.g. foreign owner on a bind mount
             pass
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        """Add columns missing from databases created by older versions."""
+        existing = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
+        for name, definition in _USER_COLUMNS_ADDED.items():
+            if name not in existing:
+                conn.execute(f"ALTER TABLE users ADD COLUMN {name} {definition}")
+                logger.info("Added column users.%s", name, extra={"event": "database_migrated"})
+
+    def _ensure_admin(self, conn: sqlite3.Connection) -> None:
+        """Promote one account when users exist but no active admin does."""
+        if conn.execute("SELECT 1 FROM users WHERE is_admin = 1 AND is_active = 1 LIMIT 1").fetchone():
+            return
+        row = None
+        if self.admin_username:
+            row = conn.execute("SELECT id, username FROM users WHERE username = ?",
+                               (self.admin_username.strip(),)).fetchone()
+        if row is None:
+            row = conn.execute("SELECT id, username FROM users WHERE is_active = 1 ORDER BY id LIMIT 1").fetchone()
+        if row is None:
+            row = conn.execute("SELECT id, username FROM users ORDER BY id LIMIT 1").fetchone()
+        if row is None:
+            return  # empty database: the first account (bootstrap / setup) becomes admin
+        conn.execute("UPDATE users SET is_admin = 1, is_active = 1, updated_at = ? WHERE id = ?",
+                     (_now().isoformat(), row["id"]))
+        logger.warning("No active admin found: promoted %r to admin", row["username"],
+                       extra={"event": "user_promoted", "username": row["username"], "actor": "migration"})
 
     def close(self) -> None:
         with self._lock:
@@ -164,6 +213,8 @@ class UserRepository:
             password_hash=row["password_hash"],
             created_at=datetime.fromisoformat(row["created_at"]),
             last_login_at=datetime.fromisoformat(row["last_login_at"]) if row["last_login_at"] else None,
+            is_admin=bool(row["is_admin"]),
+            is_active=bool(row["is_active"]),
         )
 
     # ------------------------------------------------------------------ #

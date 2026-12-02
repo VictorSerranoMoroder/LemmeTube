@@ -198,7 +198,7 @@ def get_settings() -> Settings:
 class JsonFormatter(logging.Formatter):
     """One JSON object per line; extra ``event``/``job_id`` attributes are included."""
 
-    _EXTRA = ("event", "job_id", "status")
+    _EXTRA = ("event", "job_id", "status", "username", "actor", "owner")
 
     def format(self, record: logging.LogRecord) -> str:
         payload = {

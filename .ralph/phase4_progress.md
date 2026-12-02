@@ -1,7 +1,7 @@
 # Phase 4 progress
 
 - [x] T1  Inspect the code listed in section 1 and write the plan in Notes
-- [ ] T2  Users schema: is_admin + is_active columns, idempotent migration, admin promotion + tests
+- [x] T2  Users schema: is_admin + is_active columns, idempotent migration, admin promotion + tests
 - [ ] T3  Bootstrap/setup create admins; disabled users rejected (cookie + Basic) + tests
 - [ ] T4  Admin invariants in the service layer (last admin, self-protection) + tests
 - [ ] T5  /api/users router (list, create, patch, reset password, delete) with 403/401 + tests
@@ -93,3 +93,23 @@
    all jobs (incl. NULL-owner jobs); jobs created with user_id NULL.
 9. T10: setting + check inside `create_job` lock (`UserLimitError` → 429).
 10. T11..T17 as listed.
+
+### Iteration 2 (T2) — done
+- `user_repository.py`: `is_admin`/`is_active` in CREATE TABLE; `_migrate()`
+  (PRAGMA table_info guard + ALTER TABLE) and `_ensure_admin()` run inside the
+  `open()` transaction. Promotion rule when users exist but no *active* admin:
+  ADMIN_USERNAME account (case-insensitive) → oldest active user → oldest user
+  (re-enabled). Logged as `user_promoted` (actor=migration).
+- `User` dataclass gained `is_admin: bool = False`, `is_active: bool = True`.
+- `UserRepository(db_path, admin_username=...)`; AuthService and
+  manage_users.py pass `settings.admin_username`.
+- `core/config.py` JsonFormatter/TextFormatter `_EXTRA` now also includes
+  `username`, `actor`, `owner` (for the audit log events of later tasks).
+- New tests: `tests/test_roles.py` (9 tests). Suite: 328 passed.
+- Side effect to remember for T6: the existing CLI test in test_auth.py adds
+  "bob" then reopens the repo → bob is promoted to admin; deleting bob is
+  then deleting the last admin. T6 must update that test (CLI must refuse to
+  delete the last active admin) and record it here.
+- NOT yet done (belongs to T3/T4): repo methods set_admin/set_active/
+  count_active_admins/delete_user_by_id, bootstrap/setup as admin,
+  disabled-user rejection, `is_admin` in /api/auth/status.

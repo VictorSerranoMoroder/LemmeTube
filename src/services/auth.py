@@ -119,7 +119,7 @@ class LoginThrottle:
 class AuthService:
     def __init__(self, settings: Settings, repository: UserRepository | None = None):
         self.settings = settings
-        self.repository = repository or UserRepository(settings.db_path)
+        self.repository = repository or UserRepository(settings.db_path, admin_username=settings.admin_username)
         self.throttle = LoginThrottle()
         self.session_ttl = timedelta(hours=settings.session_ttl_hours)
 

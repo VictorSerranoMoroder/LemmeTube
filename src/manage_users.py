@@ -57,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        with UserRepository(settings.db_path) as repo:
+        with UserRepository(settings.db_path, admin_username=settings.admin_username) as repo:
             if args.command == "list":
                 users = repo.list_users()
                 if not users:
