@@ -70,6 +70,39 @@ class PersistenceError(RuntimeError):
     """The job database is unavailable; message is safe to show to users."""
 
 
+class NotAllowedError(PermissionError):
+    """The caller may not perform this operation (e.g. non-admin ``?all=true``)."""
+
+
+@dataclass(frozen=True)
+class Actor:
+    """Who is calling the manager.
+
+    Ownership is enforced here, in ``_get``, and nowhere else: a job that
+    belongs to another user is reported as *not found* (never "forbidden"), so
+    its existence is not revealed. Admins may read and act on any job by ID but
+    only list everyone's jobs when they ask for it (``all_users=True``).
+
+    ``LOCAL_ACTOR`` is the implicit identity used when ``AUTH_ENABLED=false``:
+    an admin with ``user_id=None`` that sees every job, so single-user mode
+    behaves exactly as before ownership existed. Its jobs keep ``user_id=NULL``.
+    """
+
+    user_id: int | None
+    is_admin: bool = False
+    username: str | None = None
+    local: bool = False  # single-user mode (no authentication)
+
+    def owns(self, job: DownloadJob) -> bool:
+        return self.local or job.user_id == self.user_id
+
+    def can_access(self, job: DownloadJob) -> bool:
+        return self.owns(job) or self.is_admin
+
+
+LOCAL_ACTOR = Actor(user_id=None, is_admin=True, username=None, local=True)
+
+
 @dataclass(frozen=True)
 class StreamSource:
     """What ``GET /downloads/{id}/stream`` should serve."""
@@ -110,6 +143,9 @@ class DownloadManager:
             thread_name_prefix="download-worker",
         )
         self._closed = False
+        # Resolves an owner's user_id to a username (set by the app when
+        # authentication is enabled); used for admin views and audit logs.
+        self.owner_lookup: Callable[[int], str | None] | None = None
         self._prepare_directories()
         self.repository = repository or JobRepository(settings.db_path, settings.download_dir)
         self._recover()
@@ -233,13 +269,14 @@ class DownloadManager:
     # ------------------------------------------------------------------ #
     # Public API
     # ------------------------------------------------------------------ #
-    def create_job(self, url: str) -> DownloadJobResponse:
-        """Validate ``url`` and enqueue a download.
+    def create_job(self, url: str, actor: Actor | None = None) -> DownloadJobResponse:
+        """Validate ``url`` and enqueue a download owned by ``actor``.
 
         Raises InvalidURLError, QueueFullError, ManagerClosedError or PersistenceError.
         """
         normalized = normalize_youtube_url(url)
-        job = DownloadJob(id=uuid.uuid4().hex, url=normalized)
+        owner_id = actor.user_id if actor is not None else None
+        job = DownloadJob(id=uuid.uuid4().hex, url=normalized, user_id=owner_id)
         with self._lock:
             if self._closed:
                 raise ManagerClosedError("Download manager is shutting down")
@@ -255,24 +292,37 @@ class DownloadManager:
             except DatabaseError:
                 raise PersistenceError("Could not save the download. Check the server logs.") from None
             self._jobs[job.id] = job
-            snapshot = job.to_response()
+            snapshot = self._response(job, actor)
             future = self._executor.submit(self._run_job, job.id)
             self._futures[job.id] = future
-        logger.info("Download job created", extra={"event": "job_created", "job_id": job.id})
+        logger.info("Download job created",
+                    extra={"event": "job_created", "job_id": job.id, "owner": owner_id})
         return snapshot
 
-    def get_job(self, job_id: str) -> DownloadJobResponse:
+    def get_job(self, job_id: str, actor: Actor | None = None) -> DownloadJobResponse:
         with self._lock:
-            return self._get(job_id).to_response()
+            return self._response(self._get(job_id, actor), actor)
 
-    def list_jobs(self) -> list[DownloadJobResponse]:
-        with self._lock:
-            jobs = sorted(self._jobs.values(), key=lambda j: j.created_at, reverse=True)
-            return [job.to_response() for job in jobs]
+    def list_jobs(self, actor: Actor | None = None, *, all_users: bool = False) -> list[DownloadJobResponse]:
+        """The caller's jobs, newest first. ``all_users`` (admins only) lists
+        every user's jobs. ``actor=None`` (internal use) lists everything.
 
-    def cancel_job(self, job_id: str) -> DownloadJobResponse:
+        Raises NotAllowedError when a non-admin asks for ``all_users``.
+        """
+        if all_users and actor is not None and not actor.is_admin:
+            raise NotAllowedError("Administrator access required")
         with self._lock:
-            job = self._get(job_id)
+            jobs = [
+                j for j in self._jobs.values()
+                if actor is None or all_users or actor.owns(j)
+            ]
+            jobs.sort(key=lambda j: j.created_at, reverse=True)
+            names: dict[int | None, str | None] = {}
+            return [self._response(job, actor, names) for job in jobs]
+
+    def cancel_job(self, job_id: str, actor: Actor | None = None) -> DownloadJobResponse:
+        with self._lock:
+            job = self._get(job_id, actor)
             if job.status.is_active:
                 job.cancel_requested = True
                 job.status = JobStatus.CANCELLED
@@ -285,19 +335,29 @@ class DownloadManager:
                     # Never started: no worker will clean up after it.
                     self._futures.pop(job_id, None)
                 self._persist(job)
-                logger.info("Download job cancelled", extra={"event": "job_cancelled", "job_id": job_id})
+                extra = {"event": "job_cancelled", "job_id": job_id}
+                if actor is not None and not actor.owns(job):
+                    extra.update(actor=actor.username, owner=self._owner_name(job.user_id))
+                logger.info("Download job cancelled", extra=extra)
                 self._notify(job_id)
-            return job.to_response()
+            return self._response(job, actor)
 
-    def delete_job(self, job_id: str) -> tuple[DeleteAction, DownloadJobResponse | None]:
+    def delete_job(self, job_id: str, actor: Actor | None = None) -> tuple[DeleteAction, DownloadJobResponse | None]:
         """Cancel an active job, or delete a finished job and its file.
 
-        Only files inside the job's own directory are ever removed.
+        An admin removing *another user's* job always removes it, even when it
+        is still active (cancel + delete), which frees the owner's slot and ends
+        their SSE stream with a ``deleted`` event. Only files inside the job's
+        own directory are ever removed.
         """
         with self._lock:
-            job = self._get(job_id)
+            job = self._get(job_id, actor)
+            by_admin = actor is not None and not actor.owns(job)
             if job.status.is_active:
-                return DeleteAction.CANCELLED, self.cancel_job(job_id)
+                cancelled = self.cancel_job(job_id, actor)
+                if not by_admin:
+                    return DeleteAction.CANCELLED, cancelled
+            owner_id = job.user_id
             if self.repository.is_open:
                 try:
                     self.repository.delete(job_id)
@@ -309,13 +369,20 @@ class DownloadManager:
         with self._lock:
             self._listeners.pop(job_id, None)
         self._remove_tree(self._job_dir(job_id), self.download_dir)
-        logger.info("Download job deleted", extra={"event": "job_deleted", "job_id": job_id})
+        if by_admin:
+            logger.info(
+                "Download job deleted by an administrator",
+                extra={"event": "job_deleted_by_admin", "job_id": job_id,
+                       "actor": actor.username, "owner": self._owner_name(owner_id)},
+            )
+        else:
+            logger.info("Download job deleted", extra={"event": "job_deleted", "job_id": job_id})
         return DeleteAction.DELETED, None
 
-    def get_file(self, job_id: str) -> tuple[Path, str]:
+    def get_file(self, job_id: str, actor: Actor | None = None) -> tuple[Path, str]:
         """Return (path, download filename) for a completed job."""
         with self._lock:
-            job = self._get(job_id)
+            job = self._get(job_id, actor)
             if job.status is not JobStatus.COMPLETED or job.file_path is None:
                 raise JobNotReadyError(f"Download is {job.status.value}; no file is available")
             path, filename = job.file_path, job.filename or job.file_path.name
@@ -324,14 +391,14 @@ class DownloadManager:
             raise JobNotReadyError("The downloaded file is no longer available")
         return path.resolve(), filename
 
-    def get_stream(self, job_id: str) -> StreamSource:
+    def get_stream(self, job_id: str, actor: Actor | None = None) -> StreamSource:
         """Return what can be played for ``job_id``: the finished file, or the
         growing fragmented MP4 while the download is still running."""
         with self._lock:
-            job = self._get(job_id)
+            job = self._get(job_id, actor)
             status, stream_path = job.status, job.stream_path
         if status is JobStatus.COMPLETED:
-            path, filename = self.get_file(job_id)
+            path, filename = self.get_file(job_id, actor)
             return StreamSource(path, media_type_for(path), live=False, filename=filename)
         if status is JobStatus.DOWNLOADING and stream_path is not None:
             if self._inside(stream_path, self._work_dir(job_id)) and stream_path.is_file():
@@ -345,13 +412,14 @@ class DownloadManager:
             job = self._jobs.get(job_id)
             return job is not None and job.status is JobStatus.DOWNLOADING
 
-    def subscribe(self, job_id: str, callback: Callable[[], None]) -> Callable[[], None]:
+    def subscribe(self, job_id: str, callback: Callable[[], None],
+                  actor: Actor | None = None) -> Callable[[], None]:
         """Call ``callback()`` whenever job ``job_id`` changes (or is deleted).
 
         Returns an idempotent unsubscribe function. Raises JobNotFoundError.
         """
         with self._lock:
-            self._get(job_id)
+            self._get(job_id, actor)
             self._listeners.setdefault(job_id, set()).add(callback)
 
         def unsubscribe() -> None:
@@ -381,6 +449,51 @@ class DownloadManager:
             "pending": statuses.count(JobStatus.PENDING),
             "total": len(statuses),
         }
+
+    # -- Per-owner helpers (user management) ------------------------------ #
+    def adopt_unowned_jobs(self, user_id: int) -> int:
+        """Assign jobs without an owner (created before ownership existed, or
+        in single-user mode) to ``user_id``. Returns the number adopted."""
+        with self._lock:
+            orphans = [j for j in self._jobs.values() if j.user_id is None]
+            if not orphans:
+                return 0
+            if self.repository.is_open:
+                try:
+                    self.repository.assign_unowned(user_id)
+                except DatabaseError:
+                    return 0  # already logged; retried at the next start
+            for job in orphans:
+                job.user_id = user_id
+        logger.info("Assigned %d existing jobs to user %s", len(orphans), self._owner_name(user_id),
+                    extra={"event": "jobs_adopted", "owner": self._owner_name(user_id)})
+        return len(orphans)
+
+    def active_counts_by_owner(self) -> dict[int | None, int]:
+        """Number of pending + downloading jobs per owner ``user_id``."""
+        counts: dict[int | None, int] = {}
+        with self._lock:
+            for job in self._jobs.values():
+                if job.status.is_active:
+                    owner = job.user_id
+                    counts[owner] = counts.get(owner, 0) + 1
+        return counts
+
+    def delete_jobs_of_owner(self, user_id: int) -> int:
+        """Cancel the owner's active jobs, then delete all their jobs and files
+        through the regular (path-safe) ``delete_job``. Returns the count."""
+        with self._lock:
+            ids = [j.id for j in self._jobs.values() if j.user_id == user_id]
+        removed = 0
+        for job_id in ids:
+            try:
+                action, _ = self.delete_job(job_id)  # internal: no ownership check
+                if action is DeleteAction.CANCELLED:
+                    self.delete_job(job_id)
+                removed += 1
+            except JobNotFoundError:
+                continue
+        return removed
 
     @property
     def closed(self) -> bool:
@@ -420,11 +533,36 @@ class DownloadManager:
     # ------------------------------------------------------------------ #
     # Internals
     # ------------------------------------------------------------------ #
-    def _get(self, job_id: str) -> DownloadJob:
+    def _get(self, job_id: str, actor: Actor | None = None) -> DownloadJob:
+        """The single ownership check: other users' jobs are "not found".
+
+        ``actor=None`` is reserved for internal callers (workers, recovery).
+        """
         job = self._jobs.get(job_id) if _is_valid_job_id(job_id) else None
-        if job is None:
+        if job is None or (actor is not None and not actor.can_access(job)):
             raise JobNotFoundError(job_id)
         return job
+
+    def _owner_name(self, user_id: int | None) -> str | None:
+        if user_id is None or self.owner_lookup is None:
+            return None
+        try:
+            return self.owner_lookup(user_id)
+        except Exception:  # lookup failures must never break a request
+            logger.debug("Owner lookup failed", exc_info=True)
+            return None
+
+    def _response(self, job: DownloadJob, actor: Actor | None,
+                  names: dict[int | None, str | None] | None = None) -> DownloadJobResponse:
+        """Snapshot for ``actor``; admins (with accounts) also get the owner's
+        name. ``names`` memoises lookups across one listing."""
+        if actor is None or not actor.is_admin or actor.local:
+            return job.to_response()
+        if names is None:
+            return job.to_response(owner=self._owner_name(job.user_id))
+        if job.user_id not in names:
+            names[job.user_id] = self._owner_name(job.user_id)
+        return job.to_response(owner=names[job.user_id])
 
     def _cancel_requested(self, job_id: str) -> bool:
         with self._lock:

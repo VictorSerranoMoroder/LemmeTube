@@ -263,3 +263,73 @@ test("dropped streams report a connection problem", async () => {
   es.drop();
   assert.equal(problems, 1);
 });
+
+/* -- ownership (admin "all users" view) ------------------------------------ */
+
+test("admins can switch to every user's downloads with ?all=true", async () => {
+  const mine = job({ id: A, status: "completed", owner: "root" });
+  const theirs = job({ id: B, status: "completed", owner: "alice" });
+  const { api, controller, store } = setup([
+    ["GET", "/downloads", ({ url }) =>
+      response(200, url.includes("all=true") ? { downloads: [mine, theirs], total: 2 } : { downloads: [mine], total: 1 })],
+  ]);
+  await controller.init();
+  assert.deepEqual(store.all().map((j) => j.id), [A]);
+  await controller.setShowAll(true);
+  assert.deepEqual(store.all().map((j) => j.id).sort(), [A, B]);
+  await controller.setShowAll(false);
+  assert.deepEqual(store.all().map((j) => j.id), [A]);
+  const urls = api.fetch.calls.map((c) => c.url);
+  assert.equal(urls.filter((u) => u.endsWith("downloads?all=true")).length, 1);
+});
+
+test("deleting another user's video names the owner and removes it", async () => {
+  const messages = [];
+  const theirs = job({ id: B, status: "completed", title: "Clip", owner: "alice" });
+  const { controller, store } = setup(
+    [
+      ["GET", "/downloads", response(200, { downloads: [theirs], total: 1 })],
+      ["DELETE", `/downloads/${B}`, response(200, { id: B, action: "deleted", job: null })],
+    ],
+    { confirm: async (message) => (messages.push(message), true) },
+  );
+  controller.username = "root";
+  await controller.init();
+  await controller.remove(B);
+  assert.equal(messages[0], `Delete alice's video "Clip"? This removes the file permanently.`);
+  assert.equal(store.get(B), undefined);
+});
+
+test("cancelling another user's active download removes it from the list", async () => {
+  const messages = [];
+  const theirs = job({ id: B, status: "downloading", title: "Clip", owner: "alice" });
+  const { controller, store } = setup(
+    [
+      ["GET", "/downloads", response(200, { downloads: [theirs], total: 1 })],
+      ["DELETE", `/downloads/${B}`, response(200, { id: B, action: "deleted", job: null })],
+    ],
+    { confirm: async (message) => (messages.push(message), true) },
+  );
+  controller.username = "root";
+  await controller.init();
+  await controller.cancel(B);
+  assert.match(messages[0], /alice's download "Clip"/);
+  assert.equal(store.get(B), undefined);
+  assert.equal(controller.subscriptions.has(B), false);
+});
+
+test("own downloads keep the usual confirmation text", async () => {
+  const messages = [];
+  const mine = job({ id: A, status: "completed", title: "Mine", owner: "root" });
+  const { controller } = setup(
+    [
+      ["GET", "/downloads", response(200, { downloads: [mine], total: 1 })],
+      ["DELETE", `/downloads/${A}`, response(200, { id: A, action: "deleted", job: null })],
+    ],
+    { confirm: async (message) => (messages.push(message), true) },
+  );
+  controller.username = "root";
+  await controller.init();
+  await controller.remove(A);
+  assert.match(messages[0], /^Delete the downloaded file for "Mine"/);
+});

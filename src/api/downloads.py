@@ -7,7 +7,7 @@ import os
 import shutil
 from collections.abc import AsyncIterator
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
@@ -22,10 +22,13 @@ from models.download import (
     HealthResponse,
 )
 from services.download_manager import (
+    LOCAL_ACTOR,
+    Actor,
     DownloadManager,
     JobNotFoundError,
     JobNotReadyError,
     ManagerClosedError,
+    NotAllowedError,
     PersistenceError,
     QueueFullError,
 )
@@ -48,6 +51,20 @@ _NOT_FOUND = {404: {"model": ErrorResponse, "description": "Download not found"}
 
 def get_manager(request: Request) -> DownloadManager:
     return request.app.state.manager
+
+
+def get_actor(request: Request) -> Actor:
+    """The caller's identity for ownership checks (enforced by the manager).
+
+    With ``AUTH_ENABLED=false`` every request is the implicit local admin
+    (``LOCAL_ACTOR``), which sees every job: single-user mode is unchanged.
+    """
+    if getattr(request.app.state, "auth", None) is None:
+        return LOCAL_ACTOR
+    user = getattr(request.state, "user", None)
+    if user is None:  # pragma: no cover - AuthMiddleware already answers 401
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+    return Actor(user_id=user.id, is_admin=bool(user.is_admin), username=user.username)
 
 
 class EventStreams:
@@ -98,9 +115,13 @@ def _not_found(job_id: str) -> HTTPException:
         503: {"model": ErrorResponse, "description": "Shutting down or database unavailable"},
     },
 )
-def create_download(payload: DownloadRequest, manager: DownloadManager = Depends(get_manager)):
+def create_download(
+    payload: DownloadRequest,
+    manager: DownloadManager = Depends(get_manager),
+    actor: Actor = Depends(get_actor),
+):
     try:
-        return manager.create_job(payload.url)
+        return manager.create_job(payload.url, actor)
     except InvalidURLError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     except QueueFullError as exc:
@@ -109,24 +130,49 @@ def create_download(payload: DownloadRequest, manager: DownloadManager = Depends
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from None
 
 
-@router.get("/downloads", response_model=DownloadListResponse)
-def list_downloads(manager: DownloadManager = Depends(get_manager)):
-    jobs = manager.list_jobs()
+@router.get(
+    "/downloads",
+    response_model=DownloadListResponse,
+    responses={403: {"model": ErrorResponse, "description": "all=true requires an administrator"}},
+)
+def list_downloads(
+    all: bool = Query(False, description="Admins only: list every user's downloads (with `owner`)"),  # noqa: A002
+    manager: DownloadManager = Depends(get_manager),
+    actor: Actor = Depends(get_actor),
+):
+    """The caller's downloads. Admins may pass ``all=true`` to see everyone's."""
+    try:
+        jobs = manager.list_jobs(actor, all_users=all)
+    except NotAllowedError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail=str(exc)) from None
     return DownloadListResponse(downloads=jobs, total=len(jobs))
 
 
 @router.get("/downloads/{job_id}", response_model=DownloadJobResponse, responses=_NOT_FOUND)
-def get_download(job_id: str, manager: DownloadManager = Depends(get_manager)):
+def get_download(
+    job_id: str,
+    manager: DownloadManager = Depends(get_manager),
+    actor: Actor = Depends(get_actor),
+):
     try:
-        return manager.get_job(job_id)
+        return manager.get_job(job_id, actor)
     except JobNotFoundError:
         raise _not_found(job_id) from None
 
 
 @router.delete("/downloads/{job_id}", response_model=DeleteResponse, responses=_NOT_FOUND)
-def delete_download(job_id: str, manager: DownloadManager = Depends(get_manager)):
+def delete_download(
+    job_id: str,
+    manager: DownloadManager = Depends(get_manager),
+    actor: Actor = Depends(get_actor),
+):
+    """Cancel an active download, or remove a finished one and its file.
+
+    Admins removing another user's download always remove it (an active one is
+    cancelled first). Other users' downloads are reported as 404.
+    """
     try:
-        action, job = manager.delete_job(job_id)
+        action, job = manager.delete_job(job_id, actor)
     except JobNotFoundError:
         raise _not_found(job_id) from None
     except PersistenceError as exc:
@@ -150,6 +196,7 @@ async def download_events(
     job_id: str,
     manager: DownloadManager = Depends(get_manager),
     streams: EventStreams = Depends(get_event_streams),
+    actor: Actor = Depends(get_actor),
 ):
     """Stream job updates as Server-Sent Events.
 
@@ -174,8 +221,8 @@ async def download_events(
 
     try:
         # Subscribe before taking the first snapshot so no change is missed.
-        unsubscribe = manager.subscribe(job_id, on_change)
-        snapshot = manager.get_job(job_id)
+        unsubscribe = manager.subscribe(job_id, on_change, actor)
+        snapshot = manager.get_job(job_id, actor)
     except JobNotFoundError:
         raise _not_found(job_id) from None
 
@@ -202,7 +249,7 @@ async def download_events(
                 if streams.closing:
                     return
                 try:
-                    snapshot = manager.get_job(job_id)
+                    snapshot = manager.get_job(job_id, actor)
                 except JobNotFoundError:
                     yield _sse("deleted", f'{{"id": "{job_id}"}}')
                     return
@@ -227,9 +274,13 @@ async def download_events(
         200: {"content": {"application/octet-stream": {}}, "description": "The video file"},
     },
 )
-def get_download_file(job_id: str, manager: DownloadManager = Depends(get_manager)):
+def get_download_file(
+    job_id: str,
+    manager: DownloadManager = Depends(get_manager),
+    actor: Actor = Depends(get_actor),
+):
     try:
-        path, filename = manager.get_file(job_id)
+        path, filename = manager.get_file(job_id, actor)
     except JobNotFoundError:
         raise _not_found(job_id) from None
     except JobNotReadyError as exc:
@@ -251,6 +302,7 @@ async def stream_download(
     job_id: str,
     manager: DownloadManager = Depends(get_manager),
     streams: EventStreams = Depends(get_event_streams),
+    actor: Actor = Depends(get_actor),
 ):
     """Play a video in the browser.
 
@@ -262,7 +314,7 @@ async def stream_download(
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="Server is shutting down")
     for _attempt in range(3):
         try:
-            source = manager.get_stream(job_id)
+            source = manager.get_stream(job_id, actor)
         except JobNotFoundError:
             raise _not_found(job_id) from None
         except JobNotReadyError as exc:

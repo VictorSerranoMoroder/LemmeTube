@@ -22,7 +22,7 @@ from models.download import DownloadJob, JobStatus
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # v2: jobs.user_id (owner)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     progress         REAL NOT NULL DEFAULT 0,
     downloaded_bytes INTEGER,
     total_bytes      INTEGER,
-    error            TEXT
+    error            TEXT,
+    user_id          INTEGER
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status);
 CREATE INDEX IF NOT EXISTS jobs_created_at ON jobs (created_at);
@@ -50,7 +51,12 @@ CREATE INDEX IF NOT EXISTS jobs_created_at ON jobs (created_at);
 _COLUMNS = (
     "id", "url", "status", "title", "thumbnail", "duration", "filename", "file_path", "file_size",
     "created_at", "started_at", "completed_at", "progress", "downloaded_bytes", "total_bytes", "error",
+    "user_id",
 )
+
+# Columns added after the first schema version (name -> definition).
+_JOB_COLUMNS_ADDED = {"user_id": "INTEGER"}
+_INDEXES = "CREATE INDEX IF NOT EXISTS jobs_user_id ON jobs (user_id)"
 
 
 class DatabaseError(RuntimeError):
@@ -100,6 +106,7 @@ class JobRepository:
             try:
                 for statement in filter(None, (s.strip() for s in _SCHEMA.split(";"))):
                     conn.execute(statement)
+                self._migrate(conn)
                 conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 conn.execute("COMMIT")
             except BaseException:
@@ -120,6 +127,16 @@ class JobRepository:
             raise
         self._conn = conn
         logger.info("Job database ready (schema v%d)", SCHEMA_VERSION, extra={"event": "database_ready"})
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        """Upgrade databases created by older versions in place (idempotent)."""
+        existing = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
+        for name, definition in _JOB_COLUMNS_ADDED.items():
+            if name not in existing:
+                conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
+                logger.info("Added column jobs.%s", name, extra={"event": "database_migrated"})
+        conn.execute(_INDEXES)
 
     def close(self) -> None:
         with self._lock:
@@ -188,6 +205,7 @@ class JobRepository:
             job.id, job.url, job.status.value, job.title, job.thumbnail, job.duration, job.filename,
             self._relative(job.file_path), job.file_size, _ts(job.created_at), _ts(job.started_at),
             _ts(job.completed_at), float(job.progress), job.downloaded_bytes, job.total_bytes, job.error,
+            job.user_id,
         )
 
     def _from_row(self, row: sqlite3.Row) -> DownloadJob | None:
@@ -213,6 +231,7 @@ class JobRepository:
             downloaded_bytes=row["downloaded_bytes"],
             total_bytes=row["total_bytes"],
             error=row["error"],
+            user_id=row["user_id"],
         )
 
     # ------------------------------------------------------------------ #
@@ -232,6 +251,25 @@ class JobRepository:
 
     def delete(self, job_id: str) -> None:
         self._write([("DELETE FROM jobs WHERE id = ?", (job_id,))])
+
+    def assign_unowned(self, user_id: int) -> int:
+        """Give every job without an owner to ``user_id``; returns the count."""
+        with self._lock:
+            conn = self._conn
+            if conn is None:
+                raise DatabaseError("The job database is not open")
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    count = conn.execute("UPDATE jobs SET user_id = ? WHERE user_id IS NULL", (user_id,)).rowcount
+                    conn.execute("COMMIT")
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
+            except sqlite3.Error as exc:
+                logger.error("Database write failed: %s", exc, extra={"event": "database_error"})
+                raise DatabaseError("Database write failed") from exc
+        return count
 
     def load_all(self) -> list[DownloadJob]:
         with self._lock:

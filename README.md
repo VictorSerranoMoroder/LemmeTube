@@ -179,6 +179,11 @@ report that the file is no longer available.
 
 ## Usage
 
+A **How to use** guide is built into the app: press **Help** (the `?` button in
+the header) or the *How to use* link in the footer, or open
+`http://<server-ip>:8000/#how-to-use`. It covers downloading, the player, and
+installing the app on phones and computers. The same information follows.
+
 Open `http://<server-ip>:8000/` in a browser on the same network and sign in.
 Sessions last `SESSION_TTL_HOURS` (30 days by default) and survive server
 restarts; **Sign out** in the header ends the session on the server.
@@ -200,10 +205,10 @@ The dashboard is built for touch screens: large tap targets, no zoom-on-focus,
 safe-area support for notched screens, a **Paste** button next to the link
 field, and a bottom-sheet player (full height in landscape).
 
-- **Install it:** use *Add to Home screen* (Android Chrome / iOS Safari) to run
-  it as a full-screen app. Once installed on Android, LemmeTube appears in the
-  **share sheet**: share a video from the YouTube app and the link is filled in,
-  ready for *Download*.
+- **Install it** on the home screen to run it as a full-screen app (see
+  [Installing on a phone or computer](#installing-on-a-phone-or-computer)).
+  Once installed on Android, LemmeTube appears in the **share sheet**: share a
+  video from the YouTube app and the link is filled in, ready for *Download*.
 - **Screen off / background playback:** phones normally pause a video when the
   screen turns off. The player hands playback over to an audio-only stream at
   the same position, so the sound keeps going, and switches back to the video
@@ -217,6 +222,50 @@ field, and a bottom-sheet player (full height in landscape).
 
 Background playback is still subject to the phone's battery-saver settings. While a video is still downloading, the audio hand-over
 restarts the stream and catches up to the current position silently.
+
+### Installing on a phone or computer
+
+LemmeTube is a web app (PWA): it is added to the home screen from the browser,
+not installed from an app store. Sign in first, then:
+
+**Android (Chrome)**
+
+1. Open `http://<server-ip>:8000/` in Chrome and sign in.
+2. Tap the **⋮** menu → **Install app** (or **Add to Home screen**) → **Install**.
+3. Start **LemmeTube** from the home screen or app drawer.
+
+Samsung Internet: *≡ → Add page to → Home screen*. Firefox: *⋮ → Install*.
+
+**iPhone / iPad (Safari)**
+
+1. Open the page in Safari and sign in.
+2. Tap **Share** (square with an arrow) → **Add to Home Screen** → **Add**.
+3. Start **LemmeTube** from the home screen. Home-screen apps on iOS keep their
+   own cookies, so you sign in once more the first time.
+
+Since iOS 16.4, Chrome, Edge and Firefox on iOS offer *Add to Home Screen* in
+their share menu too. iOS web apps cannot receive shares: in YouTube use
+*Share → Copy link*, then the paste button in LemmeTube.
+
+**Desktop (Chrome / Edge)**
+
+Click the install icon at the right end of the address bar, or use the menu:
+*Cast, save and share → Install page as app* (Chrome), *Apps → Install this
+site as an app* (Edge).
+
+**Share from the YouTube app (Android)**
+
+Once installed: open a video in YouTube → **Share** → **LemmeTube** (under
+*More* the first time) → the link is pre-filled → **Download**.
+
+**Plain HTTP vs HTTPS.** Browsers only fully install web apps from a secure
+origin (`https://`, or `localhost`). Over `http://<server-ip>` Android Chrome
+falls back to a home-screen *shortcut*: it opens full screen and works the
+same, but LemmeTube does **not** appear in the share sheet, and desktop
+browsers may not offer *Install*. iOS *Add to Home Screen* works either way.
+For the full install, serve LemmeTube over HTTPS, e.g. with a reverse proxy
+holding a valid certificate or `tailscale serve` (see [Security](#security);
+set `COOKIE_SECURE=true` there).
 
 The REST API is documented at `/docs` (after signing in). Every endpoint except
 `/api/health` and `/api/auth/*` requires authentication: the browser session

@@ -202,11 +202,15 @@ def setup(payload: Credentials, request: Request, response: Response):
     """Create the first account. Only possible while no account exists."""
     auth = _require_service(request)
     try:
-        auth.create_first_user(payload.username, payload.password)
+        first = auth.create_first_user(payload.username, payload.password)
     except SetupClosedError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from None
     except PasswordPolicyError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    manager = getattr(request.app.state, "manager", None)
+    if manager is not None:
+        # Downloads made before any account existed belong to the first admin.
+        manager.adopt_unowned_jobs(first.id)
     return _login_and_respond(request, response, auth, payload.username, payload.password)
 
 

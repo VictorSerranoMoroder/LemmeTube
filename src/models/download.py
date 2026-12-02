@@ -56,6 +56,8 @@ class DownloadJob:
     cancel_requested: bool = False
     # In-progress, playable file (fragmented MP4) while downloading; never persisted.
     stream_path: Path | None = None
+    # Owner (users.id). ``None``: created with AUTH_ENABLED=false (single-user mode).
+    user_id: int | None = None
 
     @property
     def streamable(self) -> bool:
@@ -63,9 +65,10 @@ class DownloadJob:
             return self.file_path is not None
         return self.status is JobStatus.DOWNLOADING and self.stream_path is not None
 
-    def to_response(self) -> "DownloadJobResponse":
+    def to_response(self, owner: str | None = None) -> "DownloadJobResponse":
         return DownloadJobResponse(
             id=self.id,
+            owner=owner,
             url=self.url,
             status=self.status,
             title=self.title,
@@ -110,6 +113,9 @@ class DownloadJobResponse(BaseModel):
     error: str | None = None
     streamable: bool = Field(
         False, description="Whether GET /downloads/{id}/stream can play the video now (also while downloading)"
+    )
+    owner: str | None = Field(
+        None, description="Owner's username; only included for admins listing with ?all=true"
     )
 
 

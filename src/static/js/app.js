@@ -9,6 +9,7 @@
 import { ApiClient, ApiError, isTerminal } from "./api.js";
 import { DownloadStore, DownloadsView, displayTitle, validateYoutubeUrl } from "./downloads.js";
 import { MediaPlayer } from "./player.js";
+import { UsersController, UsersView, canManageUsers, validatePassword } from "./users.js";
 
 const HEALTH_INTERVAL_MS = 30000;
 const OFFLINE_RETRY_MS = 5000;
@@ -40,6 +41,22 @@ export class DownloadController {
     this.loaded = false;
     this.onStatus = () => {};
     this.onConnectionProblem = () => {};
+    /** Admins only: list every user's downloads instead of just their own. */
+    this.showAll = false;
+    /** Signed-in username (null in single-user mode); used to spot others' jobs. */
+    this.username = null;
+  }
+
+  /** Switch between "my downloads" and "all users' downloads" (admins). */
+  async setShowAll(showAll) {
+    this.showAll = Boolean(showAll);
+    if (this.reconciling) await this.reconciling.catch(() => {});
+    return this.reconcile();
+  }
+
+  /** True when ``job`` belongs to another user (only admins ever see those). */
+  isOthers(job) {
+    return Boolean(job && job.owner && this.username && job.owner !== this.username);
   }
 
   /* -- loading / reconciliation ------------------------------------------ */
@@ -53,7 +70,7 @@ export class DownloadController {
     if (!this.reconciling) {
       this.reconciling = (async () => {
         try {
-          const jobs = await this.api.listDownloads();
+          const jobs = await this.api.listDownloads(this.showAll ? { all: true } : undefined);
           this.store.replaceAll(jobs);
           this.syncSubscriptions();
           this.loaded = true;
@@ -204,15 +221,22 @@ export class DownloadController {
     return this.#withJob(id, async () => {
       const job = this.store.get(id);
       if (!job || isTerminal(job.status)) return;
-      const ok = await this.confirm(`Cancel the download of "${displayTitle(job)}"?`, {
+      const others = this.isOthers(job);
+      const message = others
+        ? `Cancel and remove ${job.owner}'s download "${displayTitle(job)}"? This removes the file permanently.`
+        : `Cancel the download of "${displayTitle(job)}"?`;
+      const ok = await this.confirm(message, {
         confirmLabel: "Cancel download",
         cancelLabel: "Keep downloading",
+        danger: others,
       });
       if (!ok) return;
       try {
         const result = await this.api.deleteDownload(id);
         if (result.job) this.#onJobEvent(result.job);
         this.#dropSubscription(id);
+        // An admin cancelling another user's download removes it entirely.
+        if (result.action === "deleted") this.store.remove(id);
         this.notify("Download cancelled.", "info");
       } catch (err) {
         this.#handleActionError(id, err, "Could not cancel the download.");
@@ -225,7 +249,10 @@ export class DownloadController {
       const job = this.store.get(id);
       if (!job) return;
       const what = job.status === "completed" ? "the downloaded file" : "this entry";
-      const ok = await this.confirm(`Delete ${what} for "${displayTitle(job)}"? This cannot be undone.`, {
+      const message = this.isOthers(job)
+        ? `Delete ${job.owner}'s video "${displayTitle(job)}"? This removes the file permanently.`
+        : `Delete ${what} for "${displayTitle(job)}"? This cannot be undone.`;
+      const ok = await this.confirm(message, {
         confirmLabel: "Delete",
         cancelLabel: "Keep",
         danger: true,
@@ -347,6 +374,118 @@ function createConfirm(dialog) {
     });
 }
 
+/** Ask for a new password (with confirmation) in a modal; resolves to the password or null. */
+function createPasswordPrompt(dialog) {
+  if (!dialog || typeof dialog.showModal !== "function") {
+    return async (user) => window.prompt(`New password for ${user.username}`) || null;
+  }
+  const form = dialog.querySelector("form");
+  const message = dialog.querySelector("[data-password-message]");
+  const error = dialog.querySelector("[data-password-error]");
+  const password = form.elements.password;
+  const confirm = form.elements.confirm;
+  const okButton = dialog.querySelector("[data-password-ok]");
+  // Enter in a field would otherwise trigger the first button (Cancel).
+  form.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+      event.preventDefault();
+      okButton.click();
+    }
+  });
+  form.addEventListener("submit", (event) => {
+    if (event.submitter?.value !== "ok") return;
+    const check = validatePassword(password.value, confirm.value);
+    if (!check.ok) {
+      event.preventDefault();
+      error.textContent = check.message;
+      (check.field === "confirm" ? confirm : password).focus();
+    }
+  });
+  return (user) =>
+    new Promise((resolve) => {
+      message.textContent = `Set a new password for ${user.username}. They will be signed out of every device.`;
+      error.textContent = "";
+      form.reset();
+      dialog.returnValue = "";
+      dialog.addEventListener(
+        "close",
+        () => {
+          const value = dialog.returnValue === "ok" ? password.value : null;
+          form.reset();
+          resolve(value);
+        },
+        { once: true },
+      );
+      dialog.showModal();
+      password.focus();
+    });
+}
+
+/** Wire the admin Users panel (only called for admins). */
+function setupUsersPanel(api, status, { notify, confirm }) {
+  const $ = (selector) => document.querySelector(selector);
+  const panel = $("#users-panel");
+  const toggle = $("#users-button");
+  const users = new UsersController({
+    api,
+    currentUsername: status.username,
+    notify,
+    confirm,
+    promptPassword: createPasswordPrompt($("#password-dialog")),
+  });
+  new UsersView(
+    { list: $("#users-list"), count: $("#users-count"), error: $("#users-error") },
+    users,
+  );
+
+  function show(open) {
+    panel.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.classList.toggle("is-active", open);
+    if (open) {
+      users.load();
+      panel.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+  toggle.hidden = false;
+  toggle.addEventListener("click", () => show(panel.hidden));
+  $("#users-close").addEventListener("click", () => {
+    show(false);
+    toggle.focus();
+  });
+
+  const form = $("#user-form");
+  const formError = $("#user-form-error");
+  const submit = form.querySelector('button[type="submit"]');
+  form.addEventListener("input", () => {
+    formError.textContent = "";
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    formError.textContent = "";
+    try {
+      const result = await users.create({
+        username: form.elements.username.value,
+        password: form.elements.password.value,
+        confirm: form.elements.confirm.value,
+        isAdmin: form.elements.is_admin.checked,
+      });
+      if (result.ok) {
+        form.reset();
+        form.elements.username.focus();
+      } else {
+        formError.textContent = result.message;
+        form.elements[result.field || "username"]?.focus();
+      }
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  return users;
+}
+
 /**
  * Built-in player in a modal dialog. While a download is running the server
  * streams the growing file, so playback starts before it finishes (seeking
@@ -380,6 +519,48 @@ function createPlayer(dialog) {
   };
 }
 
+/**
+ * "How to use" guide: a modal dialog opened from the header button, the footer
+ * link or a `#how-to-use` URL. Topic links scroll inside the dialog without
+ * touching the browser history.
+ *
+ * @param {HTMLDialogElement} dialog
+ * @param {{openers?: Element[], location?: {hash: string}}} [options]
+ * @returns {{open: () => void, close: () => void}}
+ */
+export function setupHelp(dialog, { openers = [], location: loc = globalThis.location } = {}) {
+  if (!dialog) return { open() {}, close() {} };
+  const open = () => {
+    if (typeof dialog.showModal === "function") {
+      if (!dialog.open) dialog.showModal();
+    } else dialog.setAttribute("open", "");
+  };
+  const close = () => {
+    if (typeof dialog.close === "function") dialog.close();
+    else dialog.removeAttribute("open");
+  };
+  for (const opener of openers) {
+    if (!opener) continue;
+    opener.addEventListener("click", (event) => {
+      event.preventDefault();
+      open();
+    });
+  }
+  for (const button of dialog.querySelectorAll("[data-help-close]")) {
+    button.addEventListener("click", close);
+  }
+  for (const link of dialog.querySelectorAll('.help-toc a[href^="#"]')) {
+    link.addEventListener("click", (event) => {
+      const target = dialog.querySelector(link.getAttribute("href"));
+      if (!target) return;
+      event.preventDefault();
+      target.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    });
+  }
+  if (loc && (loc.hash === "#how-to-use" || loc.hash === "#help")) open();
+  return { open, close };
+}
+
 /** Pull a YouTube link out of text shared to the app (Web Share Target). */
 export function sharedLink(search) {
   const params = new URLSearchParams(search);
@@ -410,13 +591,15 @@ function setupApp() {
   const api = new ApiClient();
   const store = new DownloadStore();
   const notify = createToaster($("#toasts"));
+  const confirm = createConfirm($("#confirm-dialog"));
+  setupHelp($("#help-dialog"), { openers: [$("#help-button"), $("#help-link")] });
 
   let view;
   const controller = new DownloadController({
     api,
     store,
     notify,
-    confirm: createConfirm($("#confirm-dialog")),
+    confirm,
     startFileDownload: startBrowserDownload,
     setBusy: (busy, id) => view?.setBusy(id, busy),
     openPlayer: createPlayer($("#player-dialog")),
@@ -592,6 +775,11 @@ function setupApp() {
       $("#user-name").textContent = status.username || "";
       $("#user-name").title = `Signed in as ${status.username}`;
       userMenu.hidden = false;
+      $("#admin-badge").hidden = !status.is_admin;
+      controller.username = view.currentUser = status.username || null;
+      view.render(store); // owner labels depend on who is signed in
+      if (status.is_admin) setupAllUsersToggle(controller, notify);
+      if (canManageUsers(status)) setupUsersPanel(api, status, { notify, confirm });
     })
     .catch(() => {});
   $("#logout-button").addEventListener("click", async () => {
@@ -624,6 +812,26 @@ function setupApp() {
       renderHeader();
     });
   checkHealth();
+}
+
+/** Admin-only switch between own downloads and every user's downloads. */
+function setupAllUsersToggle(controller, notify) {
+  const wrapper = document.querySelector("#all-users-control");
+  const toggle = document.querySelector("#all-users-toggle");
+  if (!wrapper || !toggle) return;
+  wrapper.hidden = false;
+  toggle.checked = controller.showAll;
+  toggle.addEventListener("change", async () => {
+    toggle.disabled = true;
+    try {
+      await controller.setShowAll(toggle.checked);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : "Could not load downloads.", "error");
+      toggle.checked = controller.showAll = false;
+    } finally {
+      toggle.disabled = false;
+    }
+  });
 }
 
 if (typeof document !== "undefined" && document.querySelector("#download-form")) {

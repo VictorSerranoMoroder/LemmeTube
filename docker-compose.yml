@@ -48,7 +48,7 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: ${LOG_FORMAT:-text}
       # Authentication (user/password, sessions stored in the database volume).
-      AUTH_ENABLED: ${AUTH_ENABLED:-false}
+      AUTH_ENABLED: ${AUTH_ENABLED:-true}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-123456789}
       ADMIN_PASSWORD_FILE: ${ADMIN_PASSWORD_FILE:-}   # e.g. /run/secrets/... (Docker secrets)

@@ -1,4 +1,4 @@
-/# syntax=docker/dockerfile:1
+# /# syntax=docker/dockerfile:1
 # ------------------------------------------------------------------------------
 # LemmeTube: self-hosted YouTube downloader (FastAPI + yt-dlp + FFmpeg + Node.js)
 # ------------------------------------------------------------------------------

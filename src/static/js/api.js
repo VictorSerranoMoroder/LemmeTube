@@ -57,6 +57,17 @@ function isJob(value) {
   );
 }
 
+function isUser(value) {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    Number.isInteger(value.id) &&
+    typeof value.username === "string" &&
+    typeof value.is_admin === "boolean" &&
+    typeof value.is_active === "boolean"
+  );
+}
+
 function detailMessage(body) {
   if (!body || body.detail === undefined) return null;
   if (typeof body.detail === "string") return body.detail;
@@ -159,8 +170,9 @@ export class ApiClient {
     return data;
   }
 
-  async listDownloads() {
-    const data = await this.request("GET", "downloads");
+  /** Own downloads; admins may pass {all: true} to list every user's (with `owner`). */
+  async listDownloads({ all = false } = {}) {
+    const data = await this.request("GET", all ? "downloads?all=true" : "downloads");
     if (!data || !Array.isArray(data.downloads) || !data.downloads.every(isJob)) {
       throw new ApiError("The server sent an invalid download list.", { kind: "invalid" });
     }
@@ -184,7 +196,7 @@ export class ApiClient {
     return data;
   }
 
-  /** {auth_enabled, authenticated, username, setup_required} */
+  /** {auth_enabled, authenticated, username, is_admin, setup_required} */
   async authStatus() {
     const data = await this.request("GET", "auth/status");
     if (!data || typeof data.authenticated !== "boolean") {
@@ -204,6 +216,40 @@ export class ApiClient {
 
   async logout() {
     await this.request("POST", "auth/logout");
+  }
+
+  /* -- user management (admin only; the server answers 403 otherwise) -- */
+
+  userPath(id, suffix = "") {
+    return `users/${encodeURIComponent(id)}${suffix}`;
+  }
+
+  /** [{id, username, is_admin, is_active, created_at, last_login_at, active_downloads}] */
+  async listUsers() {
+    const data = await this.request("GET", "users");
+    if (!data || !Array.isArray(data.users) || !data.users.every(isUser)) {
+      throw new ApiError("The server sent an invalid user list.", { kind: "invalid" });
+    }
+    return data.users;
+  }
+
+  async createUser({ username, password, isAdmin = false }) {
+    return this.#expectUser(await this.request("POST", "users", { username, password, is_admin: Boolean(isAdmin) }));
+  }
+
+  /** @param {{is_admin?: boolean, is_active?: boolean}} changes */
+  async updateUser(id, changes) {
+    return this.#expectUser(await this.request("PATCH", this.userPath(id), changes));
+  }
+
+  /** Set a new password; the user's sessions are signed out. */
+  async resetUserPassword(id, password) {
+    await this.request("POST", this.userPath(id, "/password"), { password });
+  }
+
+  /** Delete the account, its sessions and its downloads. */
+  async deleteUser(id) {
+    await this.request("DELETE", this.userPath(id));
   }
 
   async health() {
@@ -241,6 +287,13 @@ export class ApiClient {
    */
   subscribe(id, handlers = {}) {
     return new JobSubscription(this, id, handlers);
+  }
+
+  #expectUser(data) {
+    if (!isUser(data)) {
+      throw new ApiError("The server sent an invalid response.", { kind: "invalid" });
+    }
+    return data;
   }
 
   #expectJob(data) {

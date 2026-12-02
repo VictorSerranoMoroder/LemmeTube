@@ -36,8 +36,16 @@
             <span class="status-dot" aria-hidden="true"></span>
             <span id="server-status-text">Connecting</span>
           </span>
+          <button type="button" class="btn btn-ghost btn-logout btn-help" id="help-button" aria-haspopup="dialog"
+                  aria-controls="help-dialog" title="How to use LemmeTube">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17.2v.1" /></svg>
+            <span class="btn-help-label">Help</span>
+          </button>
           <span class="user-menu" id="user-menu" hidden>
             <span class="user-name" id="user-name"></span>
+            <span class="badge badge--admin" id="admin-badge" hidden>Admin</span>
+            <button type="button" class="btn btn-ghost btn-logout" id="users-button" aria-controls="users-panel"
+                    aria-expanded="false" hidden>Users</button>
             <button type="button" class="btn btn-ghost btn-logout" id="logout-button" title="Sign out">Sign out</button>
           </span>
         </div>
@@ -96,9 +104,55 @@
         <p id="url-feedback" class="url-feedback" aria-live="polite"></p>
       </section>
 
+      <section class="panel users-panel" id="users-panel" aria-labelledby="users-heading" hidden>
+        <header class="panel-header">
+          <h2 id="users-heading">Users</h2>
+          <span class="count" id="users-count">0</span>
+          <button type="button" class="btn btn-ghost btn-small panel-close" id="users-close"
+                  aria-label="Close the users panel" title="Close">Close</button>
+        </header>
+        <form id="user-form" class="user-form" novalidate autocomplete="off">
+          <h3 class="user-form-title">Add a user</h3>
+          <div class="user-form-fields">
+            <label class="field">
+              <span>Username</span>
+              <input name="username" type="text" maxlength="64" required autocapitalize="off" autocorrect="off"
+                     spellcheck="false" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>Password</span>
+              <input name="password" type="password" minlength="8" maxlength="1024" required
+                     autocomplete="new-password" />
+            </label>
+            <label class="field">
+              <span>Confirm password</span>
+              <input name="confirm" type="password" minlength="8" maxlength="1024" required
+                     autocomplete="new-password" />
+            </label>
+            <label class="field field-check">
+              <input name="is_admin" type="checkbox" />
+              <span>Administrator</span>
+            </label>
+          </div>
+          <div class="user-form-actions">
+            <p class="form-error" id="user-form-error" role="alert"></p>
+            <button type="submit" class="btn btn-primary">Create user</button>
+          </div>
+        </form>
+        <p class="form-error users-error" id="users-error" role="alert" hidden></p>
+        <ul id="users-list" class="user-list" aria-live="polite"></ul>
+      </section>
+
       <div id="loading" class="loading" role="status">
         <span class="spinner" aria-hidden="true"></span>
         <span>Loading downloads…</span>
+      </div>
+
+      <div class="all-users-control" id="all-users-control" hidden>
+        <label class="toggle">
+          <input type="checkbox" id="all-users-toggle">
+          <span>Show all users' downloads</span>
+        </label>
       </div>
 
       <section class="panel list-panel" aria-labelledby="active-heading">
@@ -130,6 +184,8 @@
     </main>
 
     <footer class="app-footer container">
+      <a href="#how-to-use" id="help-link" aria-controls="help-dialog">How to use</a>
+      <span aria-hidden="true"> · </span>
       <a href="docs">API documentation</a>
     </footer>
 
@@ -142,6 +198,26 @@
         <div class="dialog-actions">
           <button class="btn btn-ghost" value="cancel" data-confirm-cancel>Cancel</button>
           <button class="btn btn-primary" value="ok" data-confirm-ok>Confirm</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="password-dialog" class="dialog" aria-labelledby="password-title">
+      <form method="dialog" novalidate autocomplete="off">
+        <h2 id="password-title" class="dialog-title">Reset password</h2>
+        <p class="dialog-message" data-password-message></p>
+        <label class="field">
+          <span>New password</span>
+          <input name="password" type="password" minlength="8" maxlength="1024" autocomplete="new-password" />
+        </label>
+        <label class="field">
+          <span>Confirm password</span>
+          <input name="confirm" type="password" minlength="8" maxlength="1024" autocomplete="new-password" />
+        </label>
+        <p class="form-error" data-password-error role="alert"></p>
+        <div class="dialog-actions">
+          <button class="btn btn-ghost" value="cancel" formnovalidate>Cancel</button>
+          <button class="btn btn-primary" value="ok" data-password-ok>Reset password</button>
         </div>
       </form>
     </dialog>
@@ -172,6 +248,126 @@
         </button>
       </div>
       <p class="player-note" data-player-note aria-live="polite"></p>
+    </dialog>
+
+
+    <dialog id="help-dialog" class="dialog help-dialog" aria-labelledby="help-title">
+      <div class="help-header">
+        <h2 id="help-title" class="dialog-title">How to use LemmeTube</h2>
+        <button type="button" class="btn btn-ghost btn-icon" data-help-close aria-label="Close help" title="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+        </button>
+      </div>
+      <nav class="help-toc" aria-label="Help topics">
+        <a href="#help-download">Download</a>
+        <a href="#help-watch">Watch &amp; listen</a>
+        <a href="#help-manage">Manage</a>
+        <a href="#help-install">Install the app</a>
+        <a href="#help-share">Share from YouTube</a>
+        <a href="#help-tips">Tips</a>
+      </nav>
+      <div class="help-body" id="how-to-use">
+        <section id="help-download" aria-labelledby="help-download-title">
+          <h3 id="help-download-title">1. Download a video</h3>
+          <ol>
+            <li>Copy the link of a YouTube video (in the YouTube app: <b>Share → Copy link</b>).</li>
+            <li>Paste it into the field at the top. On phones, tap the <b>clipboard button</b> inside the field.</li>
+            <li>Press <b>Download</b>. The video appears under <b>Active downloads</b> with its progress, speed and
+              time remaining.</li>
+          </ol>
+          <p>Accepted links: <code>youtube.com/watch?v=…</code>, <code>youtu.be/…</code>, Shorts and embeds.
+            Playlists and live streams are not supported. Videos are saved in the best available quality as MP4.</p>
+        </section>
+
+        <section id="help-watch" aria-labelledby="help-watch-title">
+          <h3 id="help-watch-title">2. Watch and listen</h3>
+          <ul>
+            <li><b>Watch now</b> starts the built-in player while the video is still downloading. Seeking becomes
+              available once the download has finished.</li>
+            <li><b>Play</b> opens a finished video with full seeking.</li>
+            <li><b>Audio only</b> plays just the sound. It is the most reliable way to keep listening with the
+              screen off; the choice is remembered.</li>
+            <li><b>Pop out</b> shows the video picture-in-picture (where the browser supports it).</li>
+            <li>With the screen locked, use the play/pause and ±10&nbsp;s controls on the lock screen or in the
+              notification.</li>
+          </ul>
+        </section>
+
+        <section id="help-manage" aria-labelledby="help-manage-title">
+          <h3 id="help-manage-title">3. Manage your downloads</h3>
+          <ul>
+            <li><b>Cancel</b> stops an active download.</li>
+            <li><b>Download</b> (on a completed video) saves the MP4 file to your device.</li>
+            <li><b>Delete</b> removes the video from the server.</li>
+            <li><b>Retry</b> queues a failed, cancelled or <i>interrupted</i> download again.</li>
+            <li>Administrators can manage accounts with <b>Users</b> and see everyone's videos with
+              <b>Show all users' downloads</b>.</li>
+          </ul>
+        </section>
+
+        <section id="help-install" aria-labelledby="help-install-title">
+          <h3 id="help-install-title">4. Install it on your phone or computer</h3>
+          <p>LemmeTube can be added to your home screen and then opens full screen, like a regular app. Nothing is
+            downloaded from an app store.</p>
+
+          <h4>Android (Chrome)</h4>
+          <ol>
+            <li>Open this page in <b>Chrome</b> and sign in.</li>
+            <li>Tap the <b>⋮</b> menu (top right).</li>
+            <li>Tap <b>Install app</b> or <b>Add to Home screen</b>, then <b>Install</b>/<b>Add</b>.</li>
+            <li>Open <b>LemmeTube</b> from your home screen or app drawer.</li>
+          </ol>
+          <p class="help-note">Samsung Internet: <b>≡ menu → Add page to → Home screen</b>. Firefox:
+            <b>⋮ → Install</b> (or <b>Add to Home screen</b>).</p>
+
+          <h4>iPhone and iPad (Safari)</h4>
+          <ol>
+            <li>Open this page in <b>Safari</b> and sign in.</li>
+            <li>Tap the <b>Share</b> button (square with an arrow; at the bottom on iPhone, top on iPad).</li>
+            <li>Scroll down and tap <b>Add to Home Screen</b>, then <b>Add</b>.</li>
+            <li>Open <b>LemmeTube</b> from your home screen. You may need to sign in once more there.</li>
+          </ol>
+          <p class="help-note">On iOS 16.4 and later, Chrome, Edge and Firefox also show <b>Add to Home Screen</b>
+            in their share menu.</p>
+
+          <h4>Computer (Chrome, Edge)</h4>
+          <p>Click the <b>install icon</b> at the right end of the address bar, or open the browser menu and choose
+            <b>Cast, save and share → Install page as app</b> (Chrome) or <b>Apps → Install this site as an app</b>
+            (Edge). Other browsers can simply bookmark the page.</p>
+
+          <p class="help-note">If the <b>Install</b> option is missing, your browser is reaching LemmeTube over plain
+            <code>http://</code>: Android then only offers a home-screen shortcut, which works the same but does not
+            appear in the share menu. Your administrator can enable the full install by serving LemmeTube over
+            HTTPS (see the README).</p>
+        </section>
+
+        <section id="help-share" aria-labelledby="help-share-title">
+          <h3 id="help-share-title">5. Share videos straight from YouTube (Android)</h3>
+          <p>Once LemmeTube is installed as an app on Android, it appears in the share menu:</p>
+          <ol>
+            <li>In the YouTube app, open a video and tap <b>Share</b>.</li>
+            <li>Choose <b>LemmeTube</b> (look under <b>More</b> the first time).</li>
+            <li>The link is filled in for you; tap <b>Download</b>.</li>
+          </ol>
+          <p class="help-note">iPhone does not let web apps receive shares: use <b>Share → Copy link</b> in YouTube,
+            then the clipboard button in LemmeTube.</p>
+        </section>
+
+        <section id="help-tips" aria-labelledby="help-tips-title">
+          <h3 id="help-tips-title">Tips and troubleshooting</h3>
+          <ul>
+            <li>The dot in the header shows the server state: <b>Online</b>, <b>Degraded</b> (downloads may fail)
+              or <b>Offline</b>. The page reconnects by itself.</li>
+            <li>Downloads keep running on the server when you close the page or lock your phone.</li>
+            <li>If sound stops with the screen off, switch on <b>Audio only</b> and check that battery saver is not
+              restricting your browser.</li>
+            <li>Your session lasts several weeks; <b>Sign out</b> ends it on this device.</li>
+          </ul>
+        </section>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-primary" data-help-close>Got it</button>
+      </div>
     </dialog>
 
     <noscript><p class="container">This application requires JavaScript.</p></noscript>

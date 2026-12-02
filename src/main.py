@@ -21,6 +21,7 @@ from api.auth import AuthMiddleware, has_credentials, strip_credentials
 from api.auth import page_router as auth_page_router
 from api.auth import router as auth_router
 from api.downloads import APP_VERSION, EventStreams, router
+from api.users import router as users_router
 from core.config import Settings, configure_logging, get_settings
 from core.security import SecurityMiddleware
 from services.auth import AuthService
@@ -71,6 +72,23 @@ def _on_exit_signal(callback: Callable[[], None]) -> Callable[[], None]:
     return restore
 
 
+def _wire_ownership(auth: AuthService, manager: DownloadManager) -> None:
+    """Let the manager name job owners, and give jobs without an owner (from
+    before Phase 4 or from single-user mode) to the first active admin."""
+
+    def owner_name(user_id: int) -> str | None:
+        user = auth.repository.get_user_by_id(user_id)
+        return user.username if user else None
+
+    manager.owner_lookup = owner_name
+    try:
+        admins = [u for u in auth.repository.list_users() if u.is_admin and u.is_active]
+    except DatabaseError:
+        return
+    if admins:
+        manager.adopt_unowned_jobs(min(admins, key=lambda u: u.id).id)
+
+
 class _PendingAuth:
     """Placeholder until the lifespan has opened the user database."""
 
@@ -108,6 +126,8 @@ def create_app(settings: Settings | None = None, downloader: Downloader | None =
         app.state.auth = auth
         manager = DownloadManager(settings, engine)
         app.state.manager = manager
+        if auth is not None and auth.available:
+            _wire_ownership(auth, manager)
         streams = app.state.event_streams = EventStreams()
         # End open SSE streams as soon as shutdown starts; otherwise the server
         # would wait forever for those connections before shutting down.
@@ -142,6 +162,7 @@ def create_app(settings: Settings | None = None, downloader: Downloader | None =
     app.include_router(auth_router)
     app.include_router(auth_page_router)
     app.include_router(router)
+    app.include_router(users_router)
     # Middleware added last runs first: network checks, then authentication.
     app.add_middleware(AuthMiddleware)
     app.add_middleware(

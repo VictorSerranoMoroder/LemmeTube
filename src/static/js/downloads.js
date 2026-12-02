@@ -298,6 +298,8 @@ export class DownloadsView {
     this.handlers = handlers;
     this.cards = new Map(); // id -> {node, category}
     this.busy = new Set();
+    /** Signed-in username; cards of other owners (admin view) get an owner label. */
+    this.currentUser = null;
     for (const root of Object.values(roots)) {
       root.addEventListener("click", (event) => this.#onClick(event));
     }
@@ -447,6 +449,8 @@ export class DownloadsView {
     meta.replaceChildren();
     const badge = el("span", `badge badge--${job.status}`, statusLabel(job));
     meta.append(badge);
+    // ``owner`` is only ever sent to admins; label other people's downloads.
+    if (job.owner && job.owner !== this.currentUser) meta.append(el("span", "meta-item job-owner", `by ${job.owner}`));
 
     if (entry.category === "active") {
       const progress = Math.max(0, Math.min(100, job.progress || 0));

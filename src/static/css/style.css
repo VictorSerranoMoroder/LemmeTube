@@ -1212,3 +1212,426 @@ body.is-loading .list-panel {
     display: none;
   }
 }
+
+/* ---------------------------------------------------------------- Users (admin) */
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.badge[hidden] {
+  display: none;
+}
+
+.badge--admin {
+  color: #fecaca;
+  background: rgb(239 68 68 / 0.15);
+  border-color: rgb(239 68 68 / 0.4);
+}
+
+.badge--disabled {
+  color: var(--warning);
+  border-color: rgb(245 158 11 / 0.4);
+}
+
+.badge--you {
+  color: var(--info);
+  border-color: rgb(96 165 250 / 0.4);
+}
+
+#users-button.is-active {
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+.btn-small {
+  height: 30px;
+  padding: 0 var(--space-3);
+  font-size: 13px;
+}
+
+.panel-close {
+  margin-left: auto;
+}
+
+.user-form {
+  padding: var(--space-4) var(--space-5);
+  border-bottom: 1px solid var(--border);
+}
+
+.user-form-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: var(--space-3);
+}
+
+.user-form-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: var(--space-3);
+  align-items: end;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.field input:not([type="checkbox"]) {
+  height: 38px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+}
+
+.field input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.field-check {
+  flex-direction: row;
+  align-items: center;
+  height: 38px;
+  gap: var(--space-2);
+  color: var(--text);
+}
+
+.field-check input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.user-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+
+.user-form-actions .form-error {
+  flex: 1;
+}
+
+.form-error {
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.form-error:empty,
+.form-error[hidden] {
+  display: none;
+}
+
+.users-error {
+  padding: var(--space-3) var(--space-5) 0;
+}
+
+.user-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.user-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5);
+  border-top: 1px solid var(--border);
+}
+
+.user-row:first-child {
+  border-top: 0;
+}
+
+.user-row.is-disabled .user-main {
+  opacity: 0.6;
+}
+
+.user-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.user-row-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.user-row-name strong {
+  overflow-wrap: anywhere;
+}
+
+.user-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.user-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.dialog .field {
+  margin-top: var(--space-3);
+}
+
+.dialog .form-error {
+  margin-top: var(--space-2);
+}
+
+@media (max-width: 640px) {
+  .user-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .user-actions {
+    justify-content: flex-start;
+  }
+
+  .user-form-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+@media (max-width: 480px) {
+  #admin-badge {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .user-form,
+  .user-row {
+    padding-left: var(--space-4);
+    padding-right: var(--space-4);
+  }
+
+  .users-error {
+    padding-left: var(--space-4);
+    padding-right: var(--space-4);
+  }
+}
+
+/* Admin: "Show all users' downloads" switch and owner labels on cards. */
+.all-users-control {
+  display: flex;
+  justify-content: flex-end;
+  font-size: 14px;
+  color: var(--text-muted);
+}
+
+.all-users-control[hidden] {
+  display: none;
+}
+
+.all-users-control .toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+
+.job-owner {
+  font-weight: 600;
+}
+
+/* ---------------------------------------------------------------- Help ("How to use") */
+
+.btn-help {
+  gap: 6px;
+}
+
+.btn-help svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.help-dialog {
+  width: min(680px, calc(100vw - 32px));
+  max-height: min(86vh, 900px);
+  max-height: min(86dvh, 900px);
+  padding: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.help-dialog[open] {
+  display: flex;
+}
+
+.help-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5) 0;
+}
+
+.help-header .dialog-title {
+  margin: 0;
+}
+
+.help-toc {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--border);
+}
+
+.help-toc a {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 13px;
+  color: var(--text-muted);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.help-toc a:hover,
+.help-toc a:focus-visible {
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+.help-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: var(--space-4) var(--space-5);
+  line-height: 1.55;
+}
+
+.help-body section {
+  scroll-margin-top: var(--space-3);
+}
+
+.help-body section + section {
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.help-body h3 {
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: var(--space-2);
+}
+
+.help-body h4 {
+  font-size: 14px;
+  font-weight: 600;
+  margin: var(--space-4) 0 var(--space-1);
+}
+
+.help-body p,
+.help-body ol,
+.help-body ul {
+  margin: 0 0 var(--space-2);
+  color: var(--text-muted);
+}
+
+.help-body ol,
+.help-body ul {
+  padding-left: 1.3em;
+}
+
+.help-body li + li {
+  margin-top: var(--space-1);
+}
+
+.help-body b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.help-body code {
+  font-size: 12.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+
+.help-note {
+  font-size: 13px;
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--border);
+  background: var(--surface-2);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.help-dialog > .dialog-actions {
+  margin: 0;
+  padding: var(--space-3) var(--space-5) calc(var(--space-3) + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+}
+
+@media (max-width: 520px) {
+  .help-dialog {
+    width: 100vw;
+    max-width: 100vw;
+    max-height: 92vh;
+    max-height: 92dvh;
+    margin: auto 0 0;
+    border-width: 1px 0 0;
+    border-radius: var(--radius) var(--radius) 0 0;
+  }
+
+  .help-header,
+  .help-toc,
+  .help-body {
+    padding-left: max(var(--space-4), env(safe-area-inset-left));
+    padding-right: max(var(--space-4), env(safe-area-inset-right));
+  }
+
+  .btn-help-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+}

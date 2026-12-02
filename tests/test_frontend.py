@@ -62,6 +62,7 @@ def test_root_serves_dashboard(make_client):
         ("/static/js/api.js", "javascript"),
         ("/static/js/downloads.js", "javascript"),
         ("/static/js/player.js", "javascript"),
+        ("/static/js/users.js", "javascript"),
         ("/static/favicon.svg", "image/svg+xml"),
         ("/static/manifest.webmanifest", "application/manifest+json"),
         ("/static/icons/icon-192.png", "image/png"),
@@ -85,6 +86,24 @@ def test_dashboard_is_phone_ready(make_client):
     assert "playsinline" in html
     assert 'class="player-audio"' in html
     assert "data-player-audio" in html
+
+
+def test_dashboard_has_how_to_use_guide(make_client):
+    html = make_client(FakeDownloader()).get("/").text
+    # Reachable from the header button and the footer link, in a modal dialog.
+    assert 'id="help-button"' in html and 'aria-controls="help-dialog"' in html
+    assert 'id="help-link"' in html
+    assert '<dialog id="help-dialog"' in html
+    assert "How to use LemmeTube" in html
+    for section in ("help-download", "help-watch", "help-manage", "help-install", "help-share", "help-tips"):
+        assert f'id="{section}"' in html, section
+        assert f'href="#{section}"' in html, section  # table of contents entry
+    # Installation steps for each platform.
+    for text in ("Android (Chrome)", "iPhone and iPad (Safari)", "Add to Home Screen", "Install app",
+                 "Computer (Chrome, Edge)", "HTTPS"):
+        assert text in html, text
+    js = (ROOT / "src/static/js/app.js").read_text()
+    assert 'setupHelp($("#help-dialog")' in js
 
 
 def test_manifest_supports_install_and_share_target(make_client):
