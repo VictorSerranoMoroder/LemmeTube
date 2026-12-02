@@ -285,6 +285,54 @@ class UserRepository:
     def delete_user(self, username: str) -> bool:
         return self._write("DELETE FROM users WHERE username = ?", (username,)) > 0
 
+    # -- Guarded writes (the "at least one active admin" invariant) ------ #
+    # Each is a single statement in its own ``BEGIN IMMEDIATE`` transaction,
+    # so the check and the change are atomic even across connections /
+    # processes (two admins demoting each other concurrently cannot leave the
+    # database without an active admin).
+    _OTHER_ACTIVE_ADMIN = (
+        "EXISTS (SELECT 1 FROM users AS other "
+        "WHERE other.is_admin = 1 AND other.is_active = 1 AND other.id != users.id)"
+    )
+
+    def count_active_admins(self) -> int:
+        return self._query("SELECT COUNT(*) FROM users WHERE is_admin = 1 AND is_active = 1")[0][0]
+
+    def update_flags_guarded(self, user_id: int, *, is_admin: bool | None = None,
+                             is_active: bool | None = None) -> bool:
+        """Change ``is_admin`` / ``is_active`` unless that would leave no active admin.
+
+        Returns False when the user does not exist or the change was refused
+        by the last-admin guard (the caller distinguishes the two). Disabling
+        signs out all the user's sessions.
+        """
+        sets, params = ["updated_at = ?"], [_now().isoformat()]
+        if is_admin is not None:
+            sets.append("is_admin = ?")
+            params.append(int(is_admin))
+        if is_active is not None:
+            sets.append("is_active = ?")
+            params.append(int(is_active))
+        new_admin = "is_admin" if is_admin is None else str(int(is_admin))
+        new_active = "is_active" if is_active is None else str(int(is_active))
+        sql = (
+            f"UPDATE users SET {', '.join(sets)} WHERE id = ? AND ("
+            f"({new_admin} = 1 AND {new_active} = 1) OR NOT (is_admin = 1 AND is_active = 1) "
+            f"OR {self._OTHER_ACTIVE_ADMIN})"
+        )
+        changed = self._write(sql, (*params, user_id)) > 0
+        if changed and is_active is False:
+            self.delete_user_sessions(user_id)
+        return changed
+
+    def delete_user_guarded(self, user_id: int) -> bool:
+        """Delete an account (sessions cascade) unless it is the last active admin."""
+        return self._write(
+            f"DELETE FROM users WHERE id = ? AND (NOT (is_admin = 1 AND is_active = 1) "
+            f"OR {self._OTHER_ACTIVE_ADMIN})",
+            (user_id,),
+        ) > 0
+
     # ------------------------------------------------------------------ #
     # Sessions
     # ------------------------------------------------------------------ #

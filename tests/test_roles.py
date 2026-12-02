@@ -313,3 +313,135 @@ def test_disabled_session_rejected_even_if_session_row_survives(auth_settings, f
             svc.authenticate("bob", PASSWORD)
     finally:
         svc.close()
+
+
+# --------------------------------------------------------------------------- #
+# T4: admin invariants in the service layer
+# --------------------------------------------------------------------------- #
+from core.passwords import PasswordPolicyError  # noqa: E402
+from services.auth import AdminInvariantError, UserNotFoundError  # noqa: E402
+
+
+@pytest.fixture
+def svc(auth_settings, fast_hashing):
+    service = AuthService(auth_settings)
+    service.open()
+    service.create_first_user("root", PASSWORD)
+    yield service
+    service.close()
+
+
+def test_admin_cannot_demote_disable_or_delete_self(svc):
+    root = svc.repository.get_user("root")
+    svc.create_user("other", PASSWORD, is_admin=True)  # not the last admin
+    with pytest.raises(AdminInvariantError):
+        svc.set_user_flags(root, root.id, is_admin=False)
+    with pytest.raises(AdminInvariantError):
+        svc.set_user_flags(root, root.id, is_active=False)
+    with pytest.raises(AdminInvariantError):
+        svc.delete_user(root, root.id)
+    after = svc.repository.get_user("root")
+    assert after.is_admin and after.is_active
+    # Harmless self-changes are fine.
+    assert svc.set_user_flags(root, root.id, is_admin=True, is_active=True).is_admin
+
+
+def test_last_active_admin_cannot_be_removed(svc):
+    """The CLI (actor=None) skips self-protection but not the last-admin rule."""
+    root = svc.repository.get_user("root")
+    for kwargs in ({"is_admin": False}, {"is_active": False}):
+        with pytest.raises(AdminInvariantError, match="at least one active admin"):
+            svc.set_user_flags(None, root.id, **kwargs)
+    with pytest.raises(AdminInvariantError):
+        svc.delete_user(None, root.id)
+    assert svc.repository.count_active_admins() == 1
+
+
+def test_disabled_admin_does_not_count_as_active_admin(svc):
+    root = svc.repository.get_user("root")
+    other = svc.create_user("other", PASSWORD, is_admin=True)
+    svc.set_user_flags(root, other.id, is_active=False)
+    with pytest.raises(AdminInvariantError):
+        svc.set_user_flags(None, root.id, is_admin=False)
+    # Re-enable the other admin: now root may be demoted by them.
+    svc.set_user_flags(root, other.id, is_active=True)
+    other = svc.repository.get_user("other")
+    assert svc.set_user_flags(other, root.id, is_admin=False).is_admin is False
+    assert svc.repository.count_active_admins() == 1
+
+
+def test_admin_can_manage_other_users_and_actions_are_logged(svc, caplog):
+    root = svc.repository.get_user("root")
+    caplog.set_level(logging.INFO, logger="services.auth")
+    bob = svc.create_user("bob", PASSWORD, actor=root.username)
+    bob = svc.set_user_flags(root, bob.id, is_admin=True)
+    assert bob.is_admin
+    bob = svc.set_user_flags(root, bob.id, is_admin=False)
+    _, token = svc.login("bob", PASSWORD)
+    bob = svc.set_user_flags(root, bob.id, is_active=False)
+    assert not bob.is_active and svc.session_user(token) is None
+    svc.set_user_flags(root, bob.id, is_active=True)
+    _, token = svc.login("bob", PASSWORD)
+    svc.admin_reset_password(root, bob.id, "a brand new password 1")
+    assert svc.session_user(token) is None
+    svc.login("bob", "a brand new password 1")
+    svc.delete_user(root, bob.id)
+    assert svc.repository.get_user("bob") is None
+    events = [(r.event, getattr(r, "actor", None)) for r in caplog.records if hasattr(r, "event")]
+    for event in ("user_created", "user_promoted", "user_demoted", "user_disabled",
+                  "user_enabled", "password_reset", "user_deleted"):
+        assert (event, "root") in events, event
+    assert PASSWORD not in caplog.text and "a brand new password 1" not in caplog.text
+
+
+def test_admin_reset_password_enforces_policy(svc):
+    root = svc.repository.get_user("root")
+    bob = svc.create_user("bob", PASSWORD)
+    with pytest.raises(PasswordPolicyError):
+        svc.admin_reset_password(root, bob.id, "short")
+
+
+def test_unknown_user_raises_not_found(svc):
+    root = svc.repository.get_user("root")
+    with pytest.raises(UserNotFoundError):
+        svc.set_user_flags(root, 999, is_admin=True)
+    with pytest.raises(UserNotFoundError):
+        svc.delete_user(root, 999)
+    with pytest.raises(UserNotFoundError):
+        svc.admin_reset_password(root, 999, PASSWORD)
+
+
+def test_concurrent_mutual_demotion_keeps_one_admin(auth_settings, fast_hashing):
+    """Two admins demoting each other through separate connections: one must fail."""
+    import threading
+
+    first = AuthService(auth_settings)
+    first.open()
+    first.create_first_user("a", PASSWORD)
+    first.create_user("b", PASSWORD, is_admin=True)
+    second = AuthService(auth_settings)
+    second.open()
+    try:
+        a, b = first.repository.get_user("a"), first.repository.get_user("b")
+        results = []
+        barrier = threading.Barrier(2)
+
+        def demote(service, actor, target):
+            barrier.wait()
+            try:
+                service.set_user_flags(actor, target.id, is_admin=False)
+                results.append("ok")
+            except AdminInvariantError:
+                results.append("refused")
+
+        threads = [threading.Thread(target=demote, args=(first, a, b)),
+                   threading.Thread(target=demote, args=(second, b, a))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert sorted(results) == ["ok", "refused"]
+        assert first.repository.count_active_admins() == 1
+    finally:
+        second.close()
+        first.close()

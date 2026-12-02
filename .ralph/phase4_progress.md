@@ -3,7 +3,7 @@
 - [x] T1  Inspect the code listed in section 1 and write the plan in Notes
 - [x] T2  Users schema: is_admin + is_active columns, idempotent migration, admin promotion + tests
 - [x] T3  Bootstrap/setup create admins; disabled users rejected (cookie + Basic) + tests
-- [ ] T4  Admin invariants in the service layer (last admin, self-protection) + tests
+- [x] T4  Admin invariants in the service layer (last admin, self-protection) + tests
 - [ ] T5  /api/users router (list, create, patch, reset password, delete) with 403/401 + tests
 - [ ] T6  manage_users.py: --admin, promote/demote, enable/disable, list column + tests
 - [ ] T7  Jobs schema: user_id column, migration to the first admin, DownloadJob.user_id persisted + tests
@@ -135,3 +135,26 @@
   `tests/test_auth.py` (`test_auth_disabled_keeps_api_open`,
   `test_first_run_setup_flow`) to include `is_admin` — new required field.
 - Tests added to `tests/test_roles.py` (7). Suite: 335 passed.
+
+### Iteration 4 (T4) — done
+- Repo (`user_repository.py`): `count_active_admins()`,
+  `update_flags_guarded(user_id, is_admin=, is_active=)` and
+  `delete_user_guarded(user_id)`. Each is ONE statement in its own
+  `BEGIN IMMEDIATE` with a `WHERE ... OR EXISTS(other active admin)` guard, so
+  the last-admin check is atomic across connections (tested with two
+  AuthService instances demoting each other concurrently). Returns False when
+  refused or user missing. Disabling via update_flags_guarded purges sessions.
+- Service (`auth.py`): `UserNotFoundError`, `AdminInvariantError`,
+  `LAST_ADMIN_MESSAGE`. `create_user(username, pw, *, is_admin=False,
+  actor=None)` (logs `user_created` when actor given). Admin ops take
+  `actor: User | None` (None = CLI, skips self-protection, still bound by the
+  last-admin guard): `set_user_flags`, `admin_reset_password` (signs out all
+  sessions, logs `password_reset`), `check_can_delete` (pre-check to call
+  BEFORE cascading jobs in T11), `delete_user` (account + sessions only; jobs
+  are the caller's job — T5/T11 must call manager cleanup between
+  check_can_delete and delete_user). Logs user_promoted/demoted/enabled/
+  disabled/deleted with `actor`.
+- Raw `repo.set_admin` / `set_active` / `delete_user(username)` remain
+  unguarded (used by bootstrap and old CLI code); T6 should switch the CLI to
+  the guarded service methods.
+- Tests: 7 new in `tests/test_roles.py`. Suite: 342 passed.

@@ -40,7 +40,7 @@ MAX_FAILURES = 10
 FAILURE_WINDOW_SECONDS = 15 * 60
 
 __all__ = [
-    "AuthError", "AuthService", "LoginThrottled", "PasswordPolicyError", "SetupClosedError",
+    "AdminInvariantError", "AuthError", "UserNotFoundError", "AuthService", "LoginThrottled", "PasswordPolicyError", "SetupClosedError",
     "User", "UserExistsError", "validate_username",
 ]
 
@@ -57,6 +57,17 @@ class LoginThrottled(Exception):
 
 class SetupClosedError(Exception):
     """First-run setup is only possible while no account exists."""
+
+
+class UserNotFoundError(LookupError):
+    """The target account does not exist."""
+
+
+class AdminInvariantError(Exception):
+    """The change would break a role invariant (self-protection / last active admin)."""
+
+
+LAST_ADMIN_MESSAGE = "There must always be at least one active admin."
 
 
 def validate_username(username: str) -> str:
@@ -201,10 +212,84 @@ class AuthService:
     def setup_required(self) -> bool:
         return self.repository.count_users() == 0
 
-    def create_user(self, username: str, password: str) -> User:
+    def create_user(self, username: str, password: str, *, is_admin: bool = False,
+                    actor: str | None = None) -> User:
         username = validate_username(username)
         validate_password(password)
-        return self.repository.create_user(username, hash_password(password))
+        user = self.repository.create_user(username, hash_password(password), is_admin=is_admin)
+        if actor is not None:
+            logger.info("User %r created by %s%s", username, actor, " (admin)" if is_admin else "",
+                        extra={"event": "user_created", "username": username, "actor": actor})
+        return user
+
+    # ------------------------------------------------------------------ #
+    # Administration (role invariants live here, not only in the UI)
+    #
+    # ``actor`` is the admin performing the action, or ``None`` for the
+    # recovery CLI, which skips the self-protection checks but is still bound
+    # by "at least one active admin" (enforced atomically in the repository).
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _actor_name(actor: User | None) -> str:
+        return actor.username if actor is not None else "cli"
+
+    def _target(self, user_id: int) -> User:
+        user = self.repository.get_user_by_id(user_id)
+        if user is None:
+            raise UserNotFoundError("User not found")
+        return user
+
+    def set_user_flags(self, actor: User | None, user_id: int, *, is_admin: bool | None = None,
+                       is_active: bool | None = None) -> User:
+        """Promote/demote and/or enable/disable an account."""
+        target = self._target(user_id)
+        if actor is not None and actor.id == target.id:
+            if is_admin is False:
+                raise AdminInvariantError("You cannot remove your own admin role.")
+            if is_active is False:
+                raise AdminInvariantError("You cannot disable your own account.")
+        if is_admin is None and is_active is None:
+            return target
+        if not self.repository.update_flags_guarded(user_id, is_admin=is_admin, is_active=is_active):
+            self._target(user_id)  # deleted concurrently -> UserNotFoundError
+            raise AdminInvariantError(LAST_ADMIN_MESSAGE)
+        name = self._actor_name(actor)
+        for flag, old, events in ((is_admin, target.is_admin, ("user_promoted", "user_demoted")),
+                                  (is_active, target.is_active, ("user_enabled", "user_disabled"))):
+            if flag is not None and flag != old:
+                event = events[0] if flag else events[1]
+                logger.info("%s: %r by %s", event, target.username, name,
+                            extra={"event": event, "username": target.username, "actor": name})
+        return self._target(user_id)
+
+    def admin_reset_password(self, actor: User | None, user_id: int, new_password: str) -> None:
+        """Set a user's password and sign out all of that user's sessions."""
+        target = self._target(user_id)
+        validate_password(new_password)
+        self.repository.set_password(target.id, hash_password(new_password))
+        name = self._actor_name(actor)
+        logger.info("Password of %r reset by %s", target.username, name,
+                    extra={"event": "password_reset", "username": target.username, "actor": name})
+
+    def check_can_delete(self, actor: User | None, user_id: int) -> User:
+        """Raise unless the account may be deleted (used before cascading its jobs)."""
+        target = self._target(user_id)
+        if actor is not None and actor.id == target.id:
+            raise AdminInvariantError("You cannot delete your own account.")
+        if target.is_admin and target.is_active and self.repository.count_active_admins() <= 1:
+            raise AdminInvariantError(LAST_ADMIN_MESSAGE)
+        return target
+
+    def delete_user(self, actor: User | None, user_id: int) -> User:
+        """Delete an account and its sessions (jobs are handled by the caller)."""
+        target = self.check_can_delete(actor, user_id)
+        if not self.repository.delete_user_guarded(user_id):
+            self._target(user_id)
+            raise AdminInvariantError(LAST_ADMIN_MESSAGE)
+        name = self._actor_name(actor)
+        logger.info("User %r deleted by %s", target.username, name,
+                    extra={"event": "user_deleted", "username": target.username, "actor": name})
+        return target
 
     def create_first_user(self, username: str, password: str) -> User:
         if not self.setup_required():  # cheap rejection before hashing
