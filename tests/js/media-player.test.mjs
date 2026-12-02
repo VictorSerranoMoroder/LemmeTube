@@ -339,6 +339,157 @@ test("unsafe thumbnails are not used as artwork", () => {
   assert.deepEqual(session.metadata.artwork, []);
 });
 
+/* -- Safari unlock, picture-in-picture ------------------------------------- */
+
+test("opening unlocks the idle element from the gesture without loading anything (Safari)", async () => {
+  const { player, video, audio } = setup();
+  player.open(SOURCE);
+  await tick();
+  assert.equal(audio.playCalls, 1, "audio element played once from the gesture");
+  assert.equal(audio.paused, true);
+  assert.equal(audio.getAttribute("src"), null, "no stream opened for the unlock");
+  assert.equal(video.paused, false);
+  assert.equal(player.active, video);
+  // Reopening does not repeat it.
+  player.open(SOURCE);
+  await tick();
+  assert.equal(audio.playCalls, 1);
+
+  // Audio-only start unlocks the video element instead.
+  const other = setup({ storage: new FakeStorage({ [AUDIO_ONLY_KEY]: "1" }) });
+  other.player.open(SOURCE);
+  await tick();
+  assert.equal(other.video.playCalls, 1);
+  assert.equal(other.video.paused, true);
+  assert.equal(other.audio.paused, false);
+});
+
+function withStandardPip(ctx) {
+  const { doc, video } = ctx;
+  doc.pictureInPictureEnabled = true;
+  video.readyState = 4;
+  video.pipRequests = 0;
+  video.requestPictureInPicture = function () {
+    this.pipRequests += 1;
+    doc.pictureInPictureElement = this;
+    this.dispatch("enterpictureinpicture");
+    return Promise.resolve({});
+  };
+  doc.exitPictureInPicture = () => {
+    doc.pictureInPictureElement = null;
+    video.dispatch("leavepictureinpicture");
+    return Promise.resolve();
+  };
+  return ctx;
+}
+
+test("pop out uses the standard API (Chrome) and toggles back", async () => {
+  const ctx = withStandardPip(setup());
+  const { player, video, doc } = ctx;
+  assert.equal(player.pipSupported, true);
+  player.open(SOURCE);
+  await tick();
+  assert.equal(await player.togglePictureInPicture(), true);
+  assert.equal(doc.pictureInPictureElement, video);
+  await player.togglePictureInPicture();
+  assert.equal(doc.pictureInPictureElement, null);
+});
+
+test("pop out uses WebKit presentation mode on iPhone Safari", async () => {
+  const ctx = setup();
+  const { player, video } = ctx;
+  video.readyState = 4;
+  video.webkitPresentationMode = "inline";
+  video.webkitSupportsPresentationMode = (mode) => mode === "picture-in-picture";
+  video.webkitSetPresentationMode = function (mode) {
+    this.webkitPresentationMode = mode;
+    this.dispatch("webkitpresentationmodechanged");
+  };
+  assert.equal(player.pipSupported, true);
+  player.open(SOURCE);
+  await tick();
+  await player.togglePictureInPicture();
+  assert.equal(video.webkitPresentationMode, "picture-in-picture");
+  assert.equal(player.inPictureInPicture, true);
+  await player.togglePictureInPicture();
+  assert.equal(video.webkitPresentationMode, "inline");
+});
+
+test("pop out is reported unsupported without either API", () => {
+  const { player } = setup();
+  assert.equal(player.pipSupported, false);
+});
+
+test("pop out from audio-only switches to the video and pops out once it has loaded", async () => {
+  const ctx = withStandardPip(setup({ storage: new FakeStorage({ [AUDIO_ONLY_KEY]: "1" }) }));
+  const { player, video, audio, doc } = ctx;
+  player.open(SOURCE);
+  await tick();
+  audio.currentTime = 20;
+  await player.togglePictureInPicture();
+  assert.equal(player.active, video);
+  assert.equal(player.audioOnly, false);
+  assert.equal(video.pipRequests, 0, "not before the video can be shown");
+  video.seekableTo = 100;
+  video.dispatch("loadedmetadata");
+  assert.equal(doc.pictureInPictureElement, video);
+  assert.equal(video.currentTime, 20);
+});
+
+test("while popped out, leaving the page keeps the video (no audio hand-over)", async () => {
+  const ctx = withStandardPip(setup());
+  const { player, video, audio, doc } = ctx;
+  player.open(SOURCE);
+  await tick();
+  await player.togglePictureInPicture();
+  doc.setVisibility("hidden");
+  await tick();
+  assert.equal(player.active, video);
+  assert.equal(video.paused, false);
+  // Pausing from the pop-out window is a user pause, not a screen-off pause.
+  video.systemPause();
+  await tick();
+  assert.equal(player.active, video);
+  assert.equal(audio.getAttribute("src"), null);
+  assert.equal(player.wantPlaying, false);
+});
+
+test("closing the pop-out window while away does not restart playback as audio", async () => {
+  const ctx = withStandardPip(setup());
+  const { player, video, doc } = ctx;
+  player.open(SOURCE);
+  await tick();
+  await player.togglePictureInPicture();
+  doc.setVisibility("hidden");
+  await doc.exitPictureInPicture(); // user taps the window's close button
+  video.systemPause(); // Chrome pauses the video it was showing
+  await tick();
+  assert.equal(player.active, video);
+});
+
+test("Chrome automatic pop-out on leaving the page is wired through the media session", async () => {
+  const ctx = withStandardPip(setup());
+  const { player, video, session, doc } = ctx;
+  assert.equal(video.autoPictureInPicture, undefined, "fake has no property; nothing forced");
+  player.open(SOURCE);
+  await tick();
+  assert.equal(typeof session.handlers.enterpictureinpicture, "function");
+  session.handlers.enterpictureinpicture();
+  await tick();
+  assert.equal(doc.pictureInPictureElement, video);
+});
+
+test("closing the player leaves picture-in-picture", async () => {
+  const ctx = withStandardPip(setup());
+  const { player, doc } = ctx;
+  player.open(SOURCE);
+  await tick();
+  await player.togglePictureInPicture();
+  player.close();
+  await tick();
+  assert.equal(doc.pictureInPictureElement, null);
+});
+
 test("sharedLink extracts a YouTube link from share-sheet parameters", () => {
   assert.equal(
     sharedLink("?url=https%3A%2F%2Fyoutu.be%2FdQw4w9WgXcQ"),

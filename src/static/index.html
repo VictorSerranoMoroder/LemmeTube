@@ -242,7 +242,8 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H5a1 1 0 0 1-1-1zm16 0h-3v6h2a1 1 0 0 0 1-1z" /></svg>
           <span>Audio only</span>
         </button>
-        <button type="button" class="btn btn-ghost" data-player-pip title="Picture-in-picture" hidden>
+        <button type="button" class="btn btn-ghost" data-player-pip aria-pressed="false"
+                title="Picture-in-picture: a floating video window over other apps" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h15A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5zM13 12h5v4h-5z" /></svg>
           <span>Pop out</span>
         </button>
@@ -287,9 +288,12 @@
             <li><b>Play</b> opens a finished video with full seeking.</li>
             <li><b>Audio only</b> plays just the sound. It is the most reliable way to keep listening with the
               screen off; the choice is remembered.</li>
-            <li><b>Pop out</b> shows the video picture-in-picture (where the browser supports it).</li>
-            <li>With the screen locked, use the play/pause and ±10&nbsp;s controls on the lock screen or in the
-              notification.</li>
+            <li><b>Pop out</b> shows the video in a small floating window that stays on top while you use other
+              apps (Chrome, Safari on iPhone/iPad and desktop browsers). In Chrome the video may also pop out by itself
+              when you leave the page.</li>
+            <li><b>Screen locked:</b> the sound keeps playing. Use the play/pause and ±10&nbsp;s controls on the lock
+              screen or in the notification. If an iPhone does not continue on its own, press play on the lock screen
+              once, or turn on <b>Audio only</b> before locking.</li>
           </ul>
         </section>
 

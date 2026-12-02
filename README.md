@@ -216,9 +216,18 @@ field, and a bottom-sheet player (full height in landscape).
   and notification (Media Session), with the video thumbnail as artwork.
 - **Audio only:** the *Audio only* toggle in the player plays just the sound
   (remembered between sessions). It is the most reliable way to listen with the
-  screen off, especially on iPhone, where Safari may block starting the audio
-  hand-over in the background; in that case press play on the lock screen.
-- **Pop out:** picture-in-picture, where the browser supports it.
+  screen off. On iPhone the player unlocks the audio element when you start
+  playback so Safari allows the hand-over; if Safari still refuses it, press
+  play on the lock screen once.
+- **Pop out:** picture-in-picture, a floating video window that stays on top
+  of other apps. Uses the standard Picture-in-Picture API (Chrome on Android
+  and desktop, desktop Safari) or WebKit's presentation mode (Safari on
+  iPhone/iPad). Pressing it in *Audio only* switches back to the video and pops
+  it out once loaded. Chrome may also pop the video out automatically when you
+  leave the page (Media Session `enterpictureinpicture` /
+  `autopictureinpicture`). While popped out the video keeps playing in the
+  background; pausing or closing the floating window stops playback instead of
+  starting the audio hand-over.
 
 Background playback is still subject to the phone's battery-saver settings. While a video is still downloading, the audio hand-over
 restarts the stream and catches up to the current position silently.

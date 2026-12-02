@@ -1,8 +1,8 @@
 # ------------------------------------------------------------------------------
 # LemmeTube: docker compose up --build -d
 #
-#   Web UI:  http://<host>:8000/          API docs: http://<host>:8000/docs
-#   Health:  http://<host>:8000/api/health
+#   Web UI:  http://<host>:9112/          API docs: http://<host>:9112/docs
+#   Health:  http://<host>:9112/api/health
 #
 # Downloads and the SQLite database (download jobs, user accounts with scrypt
 # password hashes, login sessions) live in named volumes, so they survive
@@ -33,18 +33,18 @@ services:
     restart: unless-stopped
     ports:
       # Set BIND_ADDRESS=127.0.0.1 to only allow access from this machine.
-      - "${BIND_ADDRESS:-0.0.0.0}:${HOST_PORT:-8000}:${PORT:-8000}"
+      - "${BIND_ADDRESS:-0.0.0.0}:${HOST_PORT:-9112}:${PORT:-9112}"
     environment:
       DOWNLOAD_DIR: /data/downloads
       DATABASE_URL: sqlite:////data/database/downloads.db
-      MAX_CONCURRENT_DOWNLOADS: ${MAX_CONCURRENT_DOWNLOADS:-2}
+      MAX_CONCURRENT_DOWNLOADS: ${MAX_CONCURRENT_DOWNLOADS:-6}
       MAX_QUEUED_DOWNLOADS: ${MAX_QUEUED_DOWNLOADS:-20}
       MAX_DOWNLOAD_SIZE: ${MAX_DOWNLOAD_SIZE:-0}
       LIVE_STREAMING: ${LIVE_STREAMING:-true}
       ALLOW_PUBLIC_CLIENTS: ${ALLOW_PUBLIC_CLIENTS:-false}
       TRUSTED_HOSTS: ${TRUSTED_HOSTS:-}
       HOST: 0.0.0.0
-      PORT: ${PORT:-8000}
+      PORT: ${PORT:-9112}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: ${LOG_FORMAT:-text}
       # Authentication (user/password, sessions stored in the database volume).
@@ -56,8 +56,8 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-false}   # true when served over HTTPS
     volumes:
       # A volume name (default) or a host path such as ./data/database (bind mount).
-      - ${DOWNLOADS_VOLUME:-downloads}:/data/downloads
-      - ${DATABASE_VOLUME:-database}:/data/database
+      - ${DOWNLOADS_VOLUME}:/data/downloads
+      - ${DATABASE_VOLUME}:/data/database
     healthcheck:
       test: ["CMD", "python", "/app/src/healthcheck.py"]
       interval: 30s
@@ -78,7 +78,3 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-
-volumes:
-  downloads:
-  database:

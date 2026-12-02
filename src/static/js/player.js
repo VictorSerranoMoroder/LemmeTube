@@ -12,6 +12,19 @@
  * handed over to the audio element at the same position; when the page is
  * visible again it is handed back to the video. The Media Session API gives
  * lock-screen / notification controls and artwork in both modes.
+ *
+ * Safari (iOS) only lets a media element start playing on its own after it has
+ * been played once from a user gesture, so opening the player (a tap) also
+ * "unlocks" the idle element (play() + pause() without a source:
+ * silent, no network). Without this the hand-over to audio when the screen is
+ * locked would be refused.
+ *
+ * "Pop out" (picture-in-picture) uses the standard API (Chrome, desktop Safari)
+ * or WebKit's presentation mode (Safari on iPhone/iPad). Chrome can also pop the
+ * video out automatically when the page is left (Media Session
+ * "enterpictureinpicture" / autopictureinpicture). While the video is popped out
+ * it keeps playing in the background, so no audio hand-over is needed and a
+ * pause from the pop-out window is respected.
  */
 
 export const AUDIO_ONLY_KEY = "lemmetube.audioOnly";
@@ -63,6 +76,8 @@ export class MediaPlayer {
     this.autoAudio = false; // audio mode entered automatically because the page went hidden
     this.wantPlaying = false; // the user intends playback to be running
     this.pendingSeek = null;
+    this.pendingPip = false; // pop out once the video has loaded
+    this.pipLeftAt = 0;
     this.lastPauseAt = 0;
     this.audioOnly = this.#readPreference();
 
@@ -72,11 +87,24 @@ export class MediaPlayer {
       media.addEventListener("ended", () => this.#onEnded(media));
       media.addEventListener("timeupdate", () => this.#onTimeUpdate(media));
       media.addEventListener("progress", () => this.#tryPendingSeek(media));
-      media.addEventListener("loadedmetadata", () => this.#tryPendingSeek(media));
+      media.addEventListener("loadedmetadata", () => {
+        this.#tryPendingSeek(media);
+        if (media === this.video && this.pendingPip && this.active === media) this.#enterPictureInPicture();
+      });
       media.addEventListener("canplay", () => this.#tryPendingSeek(media));
       media.addEventListener("error", () => this.#onError(media));
     }
+    for (const type of ["enterpictureinpicture", "leavepictureinpicture", "webkitpresentationmodechanged"]) {
+      video.addEventListener(type, () => this.#onPresentationChange());
+    }
     doc?.addEventListener?.("visibilitychange", () => this.#onVisibility());
+    // Ask Chrome to pop the video out by itself when the user leaves the page.
+    try {
+      if ("autoPictureInPicture" in video) video.autoPictureInPicture = true;
+      video.setAttribute?.("autopictureinpicture", "");
+    } catch {
+      /* not supported */
+    }
     this.#setupMediaSession();
     this.#renderControls();
   }
@@ -87,6 +115,27 @@ export class MediaPlayer {
 
   get hidden() {
     return this.doc?.visibilityState === "hidden";
+  }
+
+  /** Whether picture-in-picture can be used (standard API or Safari's presentation mode). */
+  get pipSupported() {
+    const video = this.video;
+    if (this.doc?.pictureInPictureEnabled && typeof video.requestPictureInPicture === "function") return true;
+    try {
+      return (
+        typeof video.webkitSetPresentationMode === "function" &&
+        (typeof video.webkitSupportsPresentationMode !== "function" ||
+          video.webkitSupportsPresentationMode("picture-in-picture"))
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /** Whether the video is currently shown in a picture-in-picture window. */
+  get inPictureInPicture() {
+    const video = this.video;
+    return this.doc?.pictureInPictureElement === video || video.webkitPresentationMode === "picture-in-picture";
   }
 
   /** Start playing a source: {id, url, title, live, thumbnail}. Call from a user gesture. */
@@ -103,6 +152,8 @@ export class MediaPlayer {
     this.#renderControls();
     this.#updateMetadata();
     this.wantPlaying = true;
+    this.pendingPip = false;
+    this.#unlockIdle(); // before starting, so it cannot interfere with the active element
     this.#start(this.active, 0);
   }
 
@@ -116,9 +167,8 @@ export class MediaPlayer {
       session.metadata = null;
       session.playbackState = "none";
     }
-    if (this.doc?.pictureInPictureElement && this.doc.exitPictureInPicture) {
-      this.doc.exitPictureInPicture().catch(() => {});
-    }
+    this.#exitPictureInPicture();
+    this.pendingPip = false;
     this.#renderControls();
   }
 
@@ -128,6 +178,10 @@ export class MediaPlayer {
     this.#writePreference();
     if (this.isOpen) {
       this.autoAudio = false;
+      if (this.audioOnly) {
+        this.pendingPip = false;
+        this.#exitPictureInPicture();
+      }
       this.#switchTo(this.audioOnly ? this.audio : this.video);
     }
     this.#renderArtwork();
@@ -138,18 +192,24 @@ export class MediaPlayer {
     this.setAudioOnly(!this.audioOnly);
   }
 
-  async togglePictureInPicture() {
-    const doc = this.doc;
-    try {
-      if (doc.pictureInPictureElement) {
-        await doc.exitPictureInPicture();
-        return;
-      }
-      if (this.active !== this.video) this.setAudioOnly(false);
-      await this.video.requestPictureInPicture();
-    } catch {
-      this.#setNote("Picture-in-picture is not available for this video.");
+  /** Pop the video out into a floating window, or bring it back. Call from a user gesture. */
+  togglePictureInPicture() {
+    if (!this.isOpen) return Promise.resolve(false);
+    if (this.inPictureInPicture) {
+      this.#exitPictureInPicture();
+      return Promise.resolve(false);
     }
+    if (this.active !== this.video) {
+      // Audio mode: switch to the video and pop it out as soon as it can be shown.
+      this.setAudioOnly(false);
+      this.pendingPip = true;
+      return Promise.resolve(false);
+    }
+    if (this.video.readyState === 0) {
+      this.pendingPip = true; // e.g. pressed right after opening
+      return Promise.resolve(false);
+    }
+    return this.#enterPictureInPicture();
   }
 
   play() {
@@ -184,6 +244,70 @@ export class MediaPlayer {
   }
 
   /* -- internals ----------------------------------------------------------- */
+
+  #enterPictureInPicture() {
+    const video = this.video;
+    this.pendingPip = false;
+    const fail = () => {
+      this.#setNote("Picture-in-picture is not available for this video.");
+      return false;
+    };
+    try {
+      if (this.doc?.pictureInPictureEnabled && typeof video.requestPictureInPicture === "function") {
+        return Promise.resolve(video.requestPictureInPicture()).then(() => true, fail);
+      }
+      if (typeof video.webkitSetPresentationMode === "function") {
+        video.webkitSetPresentationMode("picture-in-picture"); // Safari on iPhone/iPad
+        return Promise.resolve(true);
+      }
+    } catch {
+      /* fall through */
+    }
+    return Promise.resolve(fail());
+  }
+
+  #exitPictureInPicture() {
+    const doc = this.doc;
+    try {
+      if (doc?.pictureInPictureElement && typeof doc.exitPictureInPicture === "function") {
+        doc.exitPictureInPicture().catch?.(() => {});
+      }
+      if (this.video.webkitPresentationMode === "picture-in-picture") {
+        this.video.webkitSetPresentationMode("inline");
+      }
+    } catch {
+      /* already closed */
+    }
+  }
+
+  /**
+   * Let Safari start the idle element later without a user gesture: a play()
+   * from a gesture lifts WebKit's per-element restriction. The element has no
+   * source, so nothing is loaded or heard.
+   */
+  #unlockIdle() {
+    for (const media of [this.video, this.audio]) {
+      if (media === this.active || media.getAttribute?.("src") || media.unlocked) continue;
+      try {
+        const result = media.play();
+        result?.catch?.(() => {});
+        media.pause();
+        media.unlocked = true;
+      } catch {
+        /* not allowed: nothing lost */
+      }
+    }
+  }
+
+  #onPresentationChange() {
+    if (!this.inPictureInPicture) this.pipLeftAt = Date.now();
+    this.#renderControls();
+  }
+
+  /** A pause caused by the user in (or by closing) the pop-out window. */
+  get #pipPause() {
+    return this.inPictureInPicture || Date.now() - (this.pipLeftAt || 0) < PAUSE_GRACE_MS;
+  }
 
   #start(media, position) {
     this.active = media;
@@ -258,14 +382,14 @@ export class MediaPlayer {
 
   #onPause(media) {
     if (media !== this.active || !this.isOpen) return;
-    if (this.hidden && this.wantPlaying && !media.ended && media === this.video) {
+    if (this.hidden && this.wantPlaying && !media.ended && media === this.video && !this.#pipPause) {
       // Paused by the browser because the screen went off / app was backgrounded.
       this.autoAudio = true;
       this.#switchTo(this.audio);
       return;
     }
-    if (!this.hidden) {
-      // Could be the user, or the browser pausing just before the page is
+    if (!this.hidden || this.#pipPause) {
+      // Could be the user (also from the pop-out window), or the browser pausing just before the page is
       // reported hidden (screen lock on some phones); see #onVisibility.
       this.lastPauseAt = Date.now();
       this.wantPlaying = false;
@@ -285,7 +409,7 @@ export class MediaPlayer {
       // The browser paused the video right before hiding the page.
       const justPaused = Date.now() - (this.lastPauseAt || 0) < PAUSE_GRACE_MS;
       const video = this.video;
-      if (this.active === video && video.paused && !video.ended && justPaused) {
+      if (this.active === video && video.paused && !video.ended && justPaused && !this.#pipPause) {
         this.wantPlaying = true;
         this.autoAudio = true;
         this.#switchTo(this.audio);
@@ -336,6 +460,12 @@ export class MediaPlayer {
       seekforward: (details) => this.seekBy(details?.seekOffset || SEEK_STEP),
       seekto: (details) => {
         if (details && Number.isFinite(details.seekTime)) this.seekTo(details.seekTime);
+      },
+      // Chrome: automatic pop-out when the user leaves the page while the video plays.
+      enterpictureinpicture: () => {
+        if (this.isOpen && this.active === this.video && !this.video.paused && !this.inPictureInPicture) {
+          this.#enterPictureInPicture();
+        }
       },
     };
     for (const [action, handler] of Object.entries(handlers)) {
@@ -391,7 +521,8 @@ export class MediaPlayer {
       audioToggle.setAttribute("aria-pressed", this.audioOnly ? "true" : "false");
     }
     if (pipButton) {
-      pipButton.hidden = !(this.doc?.pictureInPictureEnabled && typeof this.video.requestPictureInPicture === "function");
+      pipButton.hidden = !this.pipSupported;
+      pipButton.setAttribute?.("aria-pressed", this.inPictureInPicture ? "true" : "false");
     }
   }
 
